@@ -20,7 +20,7 @@ if ! systemctl is-active --quiet mivpn.service && [[ -n "$(ss -H -ltn 'sport = :
     echo "El puerto TCP 8081 está ocupado. No se modifica la red."; exit 1
 fi
 apt-get update
-apt-get install -y wireguard python3-venv sudo iptables iproute2 openssl
+apt-get install -y wireguard python3-venv sudo iptables iproute2 openssl iputils-ping
 
 getent passwd mivpn >/dev/null || useradd --system --user-group --home-dir /var/lib/mivpn/web --shell /usr/sbin/nologin mivpn
 install -d -m 0755 /opt/mivpn /var/lib/mivpn

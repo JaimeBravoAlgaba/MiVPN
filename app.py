@@ -27,6 +27,7 @@ SESSION_EPOCH = secrets.token_hex(16)
 attempts = []
 task = None
 remote_task = None
+ping_task = None
 
 def authenticated():
     return (app.storage.user.get("epoch") == SESSION_EPOCH
@@ -46,17 +47,18 @@ def password_ok(password):
 
 @app.on_startup
 async def startup():
-    global task, remote_task
+    global task, remote_task, ping_task
     b.init()
     task = asyncio.create_task(b.monitor.loop())
     remote_task = asyncio.create_task(remote.poll_status())
+    ping_task = asyncio.create_task(b.reachability.loop())
 
 @app.on_shutdown
 async def shutdown():
-    for worker in (task, remote_task):
+    for worker in (task, remote_task, ping_task):
         if worker:
             worker.cancel()
-    for worker in (task, remote_task):
+    for worker in (task, remote_task, ping_task):
         if worker:
             try:
                 await worker
@@ -123,8 +125,10 @@ def speed(v):
 def client_state(r, destinations):
     key=r["key"]
     managed=key in destinations and r["managed"]
+    ping,failure_age=b.reachability.evidence(key)
     return remote.row_status(r,managed,remote.cached(key) if managed else None,
-                             key in remote.BUSY,rx_age=b.monitor.rx_age(key))
+                             key in remote.BUSY,rx_age=b.monitor.rx_age(key),
+                             ping=ping,failure_age=failure_age)
 
 def date(t):
     return time.strftime("%d/%m %H:%M:%S", time.localtime(t)) if t else "—"

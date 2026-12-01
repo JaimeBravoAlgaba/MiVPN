@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.7, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.8, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -235,3 +235,16 @@ CI ejecuta pruebas unitarias, no modifica interfaces de red reales.
 ## Administración SSH por LAN o VPN
 
 El gestor comprueba el SSH por la IP VPN propia del peer (/32) y por la IP LAN registrada, usando la misma huella SSH verificada. El diagnóstico indica la vía utilizada. El sondeo prefiere VPN cuando hay actividad reciente y LAN en otro caso. La activación y su confirmación siguen requiriendo LAN independiente. Para desconectar y configurar el arranque se prefiere LAN; si solo hay VPN, se requiere el helper actualizado: Configurar SSH con contraseña inicial vuelve a instalar el helper sin regenerar las claves ni cambiar el perfil. La desconexión por VPN se programa en systemd y no se marca confirmada si se pierde el único canal SSH. El cliente debe permitir SSH entrante en su interfaz mivpn; si usa UFW, autoriza únicamente el origen VPN del servidor (10.0.0.1) al puerto SSH. No abras SSH en el router.
+
+## Comprobación activa de conectividad VPN
+
+El NUC comprueba por ICMP las IP /32 únicas de clientes habilitados dentro de
+la subred de wg0, aproximadamente cada 5 s, en paralelo (máximo 8 sondas),
+con timeout de respuesta de 1 s. Si un dispositivo que ya respondió a ping
+falla dos veces consecutivas, pasa a Sin respuesta sin esperar los 60 s del
+handshake/tráfico antiguo, salvo que haya evidencia de tráfico entrante nuevo.
+Un ping satisfactorio restablece Conectado. Si el dispositivo nunca respondió
+a ping (p. ej. ICMP bloqueado), se conserva la detección pasiva de 60 s.
+Un error local de ping no se interpreta como desconexión. Desconectado solo
+se usa cuando SSH confirma el túnel detenido. Los sondeos generan una pequeña
+cantidad de tráfico VPN contabilizado. No requiere actualizar los clientes.

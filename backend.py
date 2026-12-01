@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 import hashlib
+import ipaddress
 import re
 import sqlite3
 import subprocess
@@ -135,6 +136,105 @@ class Monitor:
             await asyncio.sleep(2)
 
 monitor = Monitor()
+
+PING_INTERVAL = 5
+PING_TIMEOUT = 1
+PING_FAILURES = 2
+PING_TTL = 15
+
+def probe_targets(snapshot):
+    """Only probe enabled peers with one unique IPv4 host route in wg0's subnet."""
+    if not snapshot.get("up") or snapshot.get("drift"):
+        return {}
+    try:
+        interfaces = [ipaddress.ip_interface(x.strip()) for x in snapshot["address"].split(",")]
+        networks = [i.network for i in interfaces if i.version == 4]
+        own = {i.ip for i in interfaces}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    candidates = {}
+    counts = {}
+    for row in snapshot.get("clients", []):
+        if not row.get("enabled"):
+            continue
+        try:
+            routes = [ipaddress.ip_network(x.strip(), strict=True) for x in row["server_allowed"].split(",")]
+            if len(routes) != 1 or routes[0].version != 4 or routes[0].prefixlen != 32:
+                continue
+            addr = routes[0].network_address
+            if addr in own or not any(addr in n and addr not in (n.network_address,n.broadcast_address) for n in networks):
+                continue
+            if row.get("address") and ipaddress.IPv4Address(row["address"]) != addr:
+                continue
+            candidates[row["key"]] = str(addr)
+            counts[str(addr)] = counts.get(str(addr), 0) + 1
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return {k: a for k, a in candidates.items() if counts[a] == 1}
+
+def ping_peer(address):
+    # No shell, no elevation, and never leave wg0. Return None for local errors,
+    # including missing ping or permissions; those are not peer failures.
+    try:
+        addr = str(ipaddress.IPv4Address(address))
+        result = subprocess.run(
+            ["/usr/bin/ping","-4","-n","-I","wg0","-c","1","-W",str(PING_TIMEOUT),addr],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=PING_TIMEOUT+2, check=False)
+        return {0: True, 1: False}.get(result.returncode)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+class Reachability:
+    def __init__(self):
+        self.records = {}
+
+    def record(self, key, address, result, started, finished):
+        old = self.records.get(key)
+        if not old or old["address"] != address:
+            old = dict(address=address, supported=False, failures=0, first_failure=None)
+        if result is True:
+            old.update(supported=True, failures=0, first_failure=None)
+        elif result is False:
+            if old["failures"] == 0:
+                old["first_failure"] = started
+            old["failures"] += 1
+        else:
+            old.update(failures=0, first_failure=None)
+        old.update(result=result, finished=finished)
+        self.records[key] = old
+
+    def evidence(self, key, now=None):
+        now = time.monotonic() if now is None else now
+        row = self.records.get(key)
+        if not row or now-row["finished"] > PING_TTL:
+            return None, None
+        if row["result"] is True:
+            return "reachable", None
+        if (row["result"] is False and row["supported"]
+                and row["failures"] >= PING_FAILURES):
+            return "unreachable", max(0, now-row["first_failure"])
+        # Never penalize a device that has not demonstrated ICMP support.
+        return None, None
+
+    async def loop(self):
+        sem = asyncio.Semaphore(8)
+        async def check(key, address):
+            async with sem:
+                started = time.monotonic()
+                result = await asyncio.to_thread(ping_peer, address)
+                if probe_targets(monitor.snapshot).get(key) == address:
+                    self.record(key, address, result, started, time.monotonic())
+        while True:
+            started = time.monotonic()
+            targets = probe_targets(monitor.snapshot)
+            for key, row in list(self.records.items()):
+                if targets.get(key) != row["address"]:
+                    self.records.pop(key, None)
+            await asyncio.gather(*(check(k,a) for k,a in targets.items()))
+            await asyncio.sleep(max(0.5,PING_INTERVAL-(time.monotonic()-started)))
+
+reachability = Reachability()
 
 
 def deployed():

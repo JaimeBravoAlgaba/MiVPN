@@ -353,17 +353,25 @@ async def poll_status():
             pass
         await asyncio.sleep(max(0.5,POLL_INTERVAL-(time.monotonic()-started)))
 
-def row_status(row, managed_remote, result, busy=False, now=None, rx_age=None):
+def row_status(row, managed_remote, result, busy=False, now=None, rx_age=None, ping=None, failure_age=None):
     """Fresh authenticated inbound traffic is independent of SSH reachability."""
     now=time.time() if now is None else now
     recent_rx=rx_age is not None and 0<=rx_age<=RX_TIMEOUT
     # Fresh handshake is also proof of life, including after a monitor restart.
-    recent_handshake=bool(row.get("handshake") and 0<=now-row["handshake"]<=RX_TIMEOUT)
+    handshake_age=now-row["handshake"] if row.get("handshake") else None
+    recent_handshake=handshake_age is not None and 0<=handshake_age<=RX_TIMEOUT
+    # After two missed probes from a known responder, old passive evidence
+    # cannot keep the indicator green. New inbound traffic still overrides it.
+    newer_traffic=(failure_age is not None and (
+        (recent_rx and rx_age<failure_age) or
+        (recent_handshake and handshake_age<failure_age)))
     if not row.get("enabled"):
         label,color="Deshabilitado","red-7"
     elif result is not None and not result["active"]:
         label,color="Desconectado","grey-6"
-    elif recent_rx or recent_handshake:
+    elif ping=="unreachable" and not newer_traffic:
+        label,color="Sin respuesta","amber-8"
+    elif ping=="reachable" or recent_rx or recent_handshake:
         label,color="Conectado","green-7"
     elif result is not None and result["active"]:
         label,color="Sin respuesta","amber-8"
