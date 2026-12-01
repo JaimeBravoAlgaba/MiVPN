@@ -482,19 +482,20 @@ def clients():
                 info=ui.label("Consultando estado remoto…").classes("text-sm break-all")
                 controls=[]
                 current=remote.cached(key)
-                boot=ui.switch("Conectar al arrancar",value=bool(current and current.get("enabled")))
-                boot.disable()
+                boot=None
+                boot_state=None
                 def display(result):
+                    nonlocal boot_state
                     if not result:
+                        boot_state=None
                         info.set_text("SSH no disponible. El estado de la VPN se muestra en la tabla.")
                         boot.disable()
                         return
                     info.set_text(("Túnel activo" if result["active"] else "Túnel detenido")
                                   +" · SSH "+result.get("via","LAN")
                                   +" · "+result.get("ssh_host",dest[0]))
-                    # set_value can dispatch an event; only the explicit Apply
-                    # button below can change systemd configuration.
-                    boot.set_value(result["enabled"])
+                    boot_state=bool(result["enabled"])
+                    boot.set_text("Desactivar arranque automático" if boot_state else "Activar arranque automático")
                     boot.enable()
                 async def perform(action,**kwargs):
                     if not guard() or key in remote.BUSY:
@@ -530,14 +531,14 @@ def clients():
                 async def check():
                     await perform("status")
                 async def apply_boot():
-                    if not remote.cached(key):
-                        ui.notify("Comprueba primero el estado SSH",type="warning")
+                    if boot_state is None:
                         return
-                    await perform("boot",enabled=bool(boot.value))
+                    await perform("boot",enabled=not boot_state)
                 async def update_profile():
                     await perform("update")
                 with ui.row().classes("w-full items-center flex-wrap"):
-                    controls.append(ui.button("Aplicar arranque",on_click=apply_boot).props("outline no-caps"))
+                    boot=ui.button("Arranque automático",on_click=apply_boot).props("outline no-caps")
+                    boot.disable()
                     controls.append(ui.button("Comprobar SSH",icon="refresh",on_click=check).props("flat no-caps"))
                 if profile_pending:
                     ui.label("Detén el túnel antes de instalar el perfil actualizado.").classes("text-xs text-amber-400")
@@ -563,7 +564,6 @@ def clients():
                 ui.button("Revocar acceso VPN" if r["enabled"] else "Habilitar acceso VPN",icon="vpn_key",
                           on_click=launch(lambda:confirm(key,action))).props("flat no-caps align=left").classes("w-full")
                 ui.button("Eliminar cliente",icon="delete",on_click=launch(lambda:confirm(key,"remove"))).props("flat no-caps align=left color=negative").classes("w-full")
-            ui.button("Cerrar",on_click=d.close).props("flat no-caps").classes("self-end")
         d.open()
     async def action_event(e):
         if not guard() or not isinstance(e.args,dict):

@@ -40,3 +40,16 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Client settings browser regression
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python -c 'import json,hashlib; salt=bytes(16); open("/tmp/mivpn-ui.json","w").write(json.dumps({"secret":"test-only-secret","salt":salt.hex(),"hash":hashlib.scrypt(b"test-password",salt=salt,n=16384,r=8,p=1).hex()}))'
+          MIVPN_WEB_CONFIG=/tmp/mivpn-ui.json MIVPN_DB_PATH=/tmp/mivpn-ui.db python tests/ui_fixture.py > /tmp/mivpn-ui.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat /tmp/mivpn-ui.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8081/login >/dev/null; then break; fi
+            sleep 1
+          done
+          python tests/ui_smoke.py
