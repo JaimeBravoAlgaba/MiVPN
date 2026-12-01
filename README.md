@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.6, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.7, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -77,8 +77,10 @@ Si recargas el firewall, reinicia MiVPN para reinstalar su cadena de acceso.
 
 Cada fila incluye un indicador de actividad, una acción Conectar/Desconectar
 si se ha verificado el estado por SSH, y un único botón de configuración.
-El menú de configuración conserva edición, exportación, QR, preparación SSH,
-diagnóstico, arranque automático, revocación y eliminación.
+El menú de configuración agrupa edición (incluido nombre), estado SSH y arranque
+local, preparación SSH, exportación (.conf/QR) y acceso/eliminación. Solo muestra
+Actualizar perfil cuando la configuración entregada difiere de la del servidor.
+Conectar y Desconectar están únicamente en la fila; no hay menú de control duplicado.
 Verde significa tráfico recibido o handshake en los últimos 60 segundos,
 no una sesión permanente. La interfaz y WireGuard se consultan cada 2 s,
 el sondeo SSH se inicia aproximadamente cada 5 s con timeout TCP de 3 s

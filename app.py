@@ -251,7 +251,7 @@ def editor(row=None):
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl"):
         ui.label("Editar cliente" if editing else "Nuevo cliente").classes("text-xl font-bold")
         name = ui.input("Nombre", value=row.get("name","")).classes("w-full")
-        with ui.expansion("Servidor · peer y dirección VPN", value=True).classes("w-full"):
+        with ui.expansion("Servidor · dirección VPN y opciones avanzadas", value=False).classes("w-full"):
             address = ui.input("IPv4 VPN (vacía = automática)", value=row.get("address","")).classes("w-full")
             ui.label("AllowedIPs en servidor: IP VPN /32.").classes("text-grey-5")
             sk = ui.number("Keepalive servidor (s)", value=row.get("server_keepalive",0), min=0, max=65535).classes("w-full")
@@ -415,18 +415,6 @@ def clients():
                 ui.button("Cancelar",on_click=d.close).props("flat")
                 button=ui.button("Confirmar",on_click=yes).props("color=negative" if action=="remove" else "")
         d.open()
-    def rename(key):
-        r=selected(key)
-        if not r or not r["managed"] or not guard():
-            return
-        with ui.dialog() as d,ui.card():
-            name=ui.input("Nombre",value=r["name"])
-            async def save():
-                if await mutate("rename",key=r["key"],name=name.value):
-                    d.close()
-                    ui.navigate.to("/clients")
-            ui.button("Guardar",on_click=save)
-        d.open()
     def deploy_dialog(key):
         if not guard():
             return
@@ -458,96 +446,123 @@ def clients():
                 ui.button("Cancelar",on_click=d.close).props("flat")
                 button=ui.button("Instalar configuración",on_click=submit)
         d.open()
-    def remote_dialog(key):
-        if not guard():
-            return
-        r=selected(key)
-        if not r or not r["managed"]:
-            return
-        dest=remote.target(r["key"])
-        if not dest:
-            deploy_dialog(key)
-            return
-        with ui.dialog() as d, ui.card().classes("w-full max-w-lg"):
-            ui.label("Control remoto · "+r["name"]).classes("text-xl")
-            ui.label(f"{dest[1]}@{dest[0]}:{dest[2]}").classes("text-grey-5")
-            info=ui.label("Pulsa Diagnosticar para consultar el estado real.").classes("w-full")
-            ui.label("Conectar requiere LAN directa y un handshake nuevo. Diagnóstico usa LAN o VPN; desconectar por VPN corta el acceso remoto. Detén el túnel antes de actualizarlo.").classes("text-sm text-amber-400")
-            controls=[]
-            async def perform(action,**kwargs):
-                if not guard() or key in remote.BUSY:
-                    return
-                remote.BUSY.add(key)
-                for c in controls:
-                    c.disable()
-                info.set_text("Ejecutando operación SSH…")
-                try:
-                    result=await run.io_bound(remote.operate,r["key"],action,**kwargs)
-                    remote.remember(key,result)
-                    if result.get("pending"):
-                        info.set_text("Desconexión programada por VPN. Si no queda acceso LAN, no se podrá confirmar el resultado por SSH.")
-                    else:
-                        info.set_text("Túnel: "+("activo" if result["active"] else "detenido")+" · Arranque: "+("sí" if result["enabled"] else "no")+" · Handshake: "+date(result["handshake"])+" · SSH: "+result.get("via","LAN")+" ("+result.get("ssh_host",dest[0])+")")
-                    b.event("remote_"+action,r["key"],True)
-                except Exception as e:
-                    remote.remember(key,None)
-                    info.set_text(str(e))
-                    b.event("remote_"+action,r["key"],False)
-                finally:
-                    remote.BUSY.discard(key)
-                    for c in controls:
-                        c.enable()
-            async def diagnose():
-                await perform("status")
-            async def connect_remote():
-                await perform("start")
-            async def stop_remote():
-                await perform("stop")
-            async def update_remote():
-                await perform("update")
-            async def enable_boot():
-                await perform("boot",enabled=True)
-            async def disable_boot():
-                await perform("boot",enabled=False)
-            with ui.row().classes("w-full flex-wrap"):
-                for label,callback in [("Diagnosticar",diagnose),("Conectar",connect_remote),("Desconectar",stop_remote),("Actualizar configuración",update_remote),("Habilitar arranque",enable_boot),("Deshabilitar arranque",disable_boot)]:
-                    controls.append(ui.button(label,on_click=callback).props("outline"))
-            ui.button("Cerrar",on_click=d.close).props("flat")
-        d.open()
     def settings(key):
         if not guard():
             return
         r=selected(key)
         if not r or not r["managed"]:
             return
-        with ui.dialog() as d, ui.card().classes("w-full max-w-md gap-2"):
-            ui.label(r["name"]).classes("text-xl font-bold")
-            ui.label(r.get("address",r["server_allowed"])).classes("text-grey-5")
-            delivery=b.deployed().get(key)
-            ui.label("Perfil pendiente de actualizar" if delivery and delivery[0]!=r.get("config_hash")
-                     else "Perfil entregado por SSH" if delivery else "Perfil local / sin verificar").classes("text-sm")
+        dest=remote.target(key)
+        delivery=b.deployed().get(key)
+        with ui.dialog() as d, ui.card().classes("w-full max-w-lg gap-3"):
+            with ui.row().classes("w-full items-center justify-between"):
+                with ui.column().classes("gap-0"):
+                    ui.label(r["name"]).classes("text-xl font-bold")
+                    ui.label(r.get("address",r["server_allowed"])).classes("text-grey-5")
+                ui.button(icon="close",on_click=d.close).props("flat round dense aria-label=Cerrar")
             def launch(fn):
-                d.close()
-                fn()
-            async def export_profile(qr=False):
-                d.close()
-                await export(key,qr)
-            async def download_profile():
-                await export_profile()
-            async def qr_profile():
-                await export_profile(True)
-            for label,icon,fn in [("Editar perfil","edit",lambda:edit(key)),
-                                  ("Cambiar nombre","drive_file_rename_outline",lambda:rename(key)),
-                                  ("Configurar SSH","terminal",lambda:deploy_dialog(key)),
-                                  ("Control y diagnóstico remoto","settings_remote",lambda:remote_dialog(key))]:
-                ui.button(label,icon=icon,on_click=lambda fn=fn:launch(fn)).props("flat no-caps align=left").classes("w-full")
-            ui.button("Descargar configuración",icon="download",on_click=download_profile).props("flat no-caps align=left").classes("w-full")
-            ui.button("Mostrar QR",icon="qr_code",on_click=qr_profile).props("flat no-caps align=left").classes("w-full")
+                # A zero-argument callback: NiceGUI must not inject a click event
+                # into a default parameter that holds our function.
+                def click():
+                    if guard():
+                        d.close()
+                        fn()
+                return click
+
+            edit_button=ui.button("Editar perfil",icon="edit",on_click=launch(lambda:edit(key))).props("flat no-caps align=left").classes("w-full")
+            if not r.get("editable"):
+                edit_button.disable()
             ui.separator()
-            action="disable" if r["enabled"] else "enable"
-            ui.button("Revocar acceso VPN" if r["enabled"] else "Habilitar acceso VPN",icon="vpn_key",
-                      on_click=lambda:launch(lambda:confirm(key,action))).props("flat no-caps align=left").classes("w-full")
-            ui.button("Eliminar cliente",icon="delete",on_click=lambda:launch(lambda:confirm(key,"remove"))).props("flat no-caps align=left color=negative").classes("w-full")
+            ui.label("Dispositivo").classes("font-semibold")
+            profile_pending=bool(delivery and delivery[0]!=r.get("config_hash"))
+            ui.label("Perfil pendiente de actualizar" if profile_pending
+                     else "Perfil entregado por SSH" if delivery else "Perfil local / sin verificar").classes("text-sm text-grey-5")
+            if dest:
+                ui.label(f"{dest[1]}@{dest[0]}:{dest[2]}").classes("text-xs text-grey-5")
+                info=ui.label("Consultando estado remoto…").classes("text-sm break-all")
+                controls=[]
+                current=remote.cached(key)
+                boot=ui.switch("Conectar al arrancar",value=bool(current and current.get("enabled")))
+                boot.disable()
+                def display(result):
+                    if not result:
+                        info.set_text("SSH no disponible. El estado de la VPN se muestra en la tabla.")
+                        boot.disable()
+                        return
+                    info.set_text(("Túnel activo" if result["active"] else "Túnel detenido")
+                                  +" · SSH "+result.get("via","LAN")
+                                  +" · "+result.get("ssh_host",dest[0]))
+                    # set_value can dispatch an event; only the explicit Apply
+                    # button below can change systemd configuration.
+                    boot.set_value(result["enabled"])
+                    boot.enable()
+                async def perform(action,**kwargs):
+                    if not guard() or key in remote.BUSY:
+                        ui.notify("Hay una operación en curso",type="warning")
+                        return
+                    remote.BUSY.add(key)
+                    for control in controls:
+                        control.disable()
+                    boot.disable()
+                    info.set_text("Ejecutando operación SSH…")
+                    result=None
+                    try:
+                        result=await run.io_bound(remote.operate,key,action,**kwargs)
+                        remote.remember(key,result)
+                        display(result)
+                        b.event("remote_"+action,key,True)
+                        if action=="update":
+                            ui.notify("Configuración instalada",type="positive")
+                            d.close()
+                        elif action=="boot":
+                            ui.notify("Arranque automático actualizado",type="positive")
+                    except Exception as exc:
+                        remote.remember(key,None)
+                        info.set_text(str(exc))
+                        b.event("remote_"+action,key,False)
+                        ui.notify("No se pudo completar la operación SSH",type="negative")
+                    finally:
+                        remote.BUSY.discard(key)
+                        for control in controls:
+                            control.enable()
+                        if result is None:
+                            boot.disable()
+                async def check():
+                    await perform("status")
+                async def apply_boot():
+                    if not remote.cached(key):
+                        ui.notify("Comprueba primero el estado SSH",type="warning")
+                        return
+                    await perform("boot",enabled=bool(boot.value))
+                async def update_profile():
+                    await perform("update")
+                with ui.row().classes("w-full items-center flex-wrap"):
+                    controls.append(ui.button("Aplicar arranque",on_click=apply_boot).props("outline no-caps"))
+                    controls.append(ui.button("Comprobar SSH",icon="refresh",on_click=check).props("flat no-caps"))
+                if profile_pending:
+                    ui.label("Detén el túnel antes de instalar el perfil actualizado.").classes("text-xs text-amber-400")
+                    controls.append(ui.button("Actualizar perfil en dispositivo",on_click=update_profile).props("outline no-caps"))
+                ui.button("Reconfigurar SSH",icon="terminal",on_click=launch(lambda:deploy_dialog(key))).props("flat no-caps align=left").classes("w-full")
+                if current is not None:
+                    display(current)
+                else:
+                    ui.timer(0.1,check,once=True)
+            else:
+                ui.button("Configurar SSH",icon="terminal",on_click=launch(lambda:deploy_dialog(key))).props("outline no-caps").classes("w-full")
+            with ui.expansion("Exportar configuración",icon="download").classes("w-full"):
+                async def download_profile():
+                    await export(key)
+                async def qr_profile():
+                    d.close()
+                    await export(key,True)
+                ui.button("Descargar .conf",icon="download",on_click=download_profile).props("flat no-caps align=left").classes("w-full")
+                ui.button("Mostrar QR",icon="qr_code",on_click=qr_profile).props("flat no-caps align=left").classes("w-full")
+            with ui.expansion("Acceso y eliminación",icon="security").classes("w-full"):
+                action="disable" if r["enabled"] else "enable"
+                ui.label("Revocar el acceso impide que este dispositivo se conecte, aunque WireGuard siga activo.").classes("text-xs text-grey-5")
+                ui.button("Revocar acceso VPN" if r["enabled"] else "Habilitar acceso VPN",icon="vpn_key",
+                          on_click=launch(lambda:confirm(key,action))).props("flat no-caps align=left").classes("w-full")
+                ui.button("Eliminar cliente",icon="delete",on_click=launch(lambda:confirm(key,"remove"))).props("flat no-caps align=left color=negative").classes("w-full")
             ui.button("Cerrar",on_click=d.close).props("flat no-caps").classes("self-end")
         d.open()
     async def action_event(e):
@@ -679,5 +694,6 @@ def diagnostics():
 
 tls = {"ssl_certfile":os.environ.get("MIVPN_TLS_CERT","/etc/mivpn/web.crt"),
        "ssl_keyfile":os.environ.get("MIVPN_TLS_KEY","/etc/mivpn/web.key")} if ACCESS else {}
-ui.run(host="0.0.0.0" if ACCESS else "127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
-       show=False,reload=False,fastapi_docs=False,proxy_headers=False,**tls)
+if __name__ in {"__main__", "__mp_main__"}:
+    ui.run(host="0.0.0.0" if ACCESS else "127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
+           show=False,reload=False,fastapi_docs=False,proxy_headers=False,**tls)
