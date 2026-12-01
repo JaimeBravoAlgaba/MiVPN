@@ -2,6 +2,7 @@
 """Root-owned, fixed-interface administrative helper. JSON over stdin."""
 import base64
 import fcntl
+import hashlib
 import ipaddress as ip
 import json
 import os
@@ -173,7 +174,7 @@ def transaction(old, reg, newreg, key, block):
     backup(disk, reg)
     newdisk = replace_peer(disk, key, block)
     try:
-        if block or key in peers:
+        if (block or key in peers) and block != peers.get(key):
             apply_peer(key, block)
         if normalized(parse(newdisk)[1]) != normalized(parse(run(WG, "showconf", IFACE))[1]):
             raise Error("La verificación del cambio no coincide")
@@ -324,6 +325,7 @@ def request(req):
                        rx=0, tx=0, handshake=0, endpoint="")
             row.update(counters.get(key, {}))
             if item.get("config"):
+                row["config_hash"] = hashlib.sha256(item["config"].encode()).hexdigest()
                 try:
                     ci, _, cf, addr = inspect_client(item["config"])
                     row.update(address=str(addr.ip), dns=ci.get("dns", ""), mtu=int(ci.get("mtu", "0")),

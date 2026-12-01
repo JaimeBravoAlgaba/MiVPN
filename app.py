@@ -5,6 +5,7 @@ import csv
 import hashlib
 import hmac
 import io
+import os
 import json
 import secrets
 import time
@@ -14,7 +15,7 @@ from nicegui import app, ui, run
 import qrcode
 import backend as b
 
-CONFIG = json.loads(Path("/etc/mivpn/web.json").read_text())
+CONFIG = json.loads(Path(os.environ.get("MIVPN_WEB_CONFIG", "/etc/mivpn/web.json")).read_text())
 SESSION_EPOCH = secrets.token_hex(16)
 attempts = []
 task = None
@@ -36,7 +37,7 @@ def password_ok(password):
     return hmac.compare_digest(value.hex(), CONFIG["hash"])
 
 @app.on_startup
-def startup():
+async def startup():
     global task
     b.init()
     task = asyncio.create_task(b.monitor.loop())
@@ -312,6 +313,37 @@ def clients():
                     ui.navigate.to("/clients")
             ui.button("Guardar",on_click=save)
         d.open()
+    def deploy_dialog():
+        if not guard():
+            return
+        r = selected()
+        if not r or not r["managed"]:
+            return
+        previous = b.deployed().get(r["key"])
+        with ui.dialog() as d, ui.card().classes("w-full max-w-md"):
+            ui.label("Desplegar por SSH · " + r["name"]).classes("text-xl")
+            ui.label("El destino debe estar preparado y su clave de host verificada. Se instala mivpn.conf sin activar el túnel.").classes("text-grey-5")
+            host = ui.input("Host SSH",value=previous[1] if previous else "").classes("w-full")
+            user = ui.input("Usuario SSH").classes("w-full")
+            port = ui.number("Puerto SSH",value=22,min=1,max=65535).classes("w-full")
+            async def submit():
+                if not guard():
+                    return
+                button.disable()
+                try:
+                    await run.io_bound(b.deploy,r["key"],host.value,user.value,int(port.value))
+                    b.event("deploy",r["key"],True)
+                    ui.notify("Configuración instalada; túnel todavía sin activar",type="positive")
+                    d.close()
+                except Exception as e:
+                    b.event("deploy",r["key"],False)
+                    ui.notify(str(e),type="negative")
+                finally:
+                    button.enable()
+            with ui.row():
+                ui.button("Cancelar",on_click=d.close).props("flat")
+                button=ui.button("Instalar configuración",on_click=submit)
+        d.open()
     async def download():
         await export()
     async def show_qr():
@@ -321,6 +353,7 @@ def clients():
         ui.button("Renombrar",on_click=rename).props("outline")
         ui.button("Descargar .conf",icon="download",on_click=download).props("outline")
         ui.button("QR",icon="qr_code",on_click=show_qr).props("outline")
+        ui.button("Desplegar SSH",icon="terminal",on_click=deploy_dialog).props("outline")
         ui.button("Habilitar",on_click=lambda: confirm("enable")).props("outline")
         ui.button("Deshabilitar",on_click=lambda: confirm("disable")).props("outline")
         ui.button("Eliminar",on_click=lambda: confirm("remove")).props("outline color=negative")
@@ -329,9 +362,17 @@ def clients():
             return
         s=b.monitor.snapshot
         warning.set_text(s.get("error","") or ("Configuración desincronizada: operaciones de red bloqueadas." if s.get("drift") else "Los peers no importados se muestran en solo lectura."))
+        deliveries=b.deployed()
+        def config_state(r):
+            if not r["managed"]:
+                return "No importada"
+            delivery=deliveries.get(r["key"])
+            if not delivery:
+                return "Local / no verificada en dispositivo"
+            return "Entregada por SSH / no verificada en ejecución" if delivery[0]==r.get("config_hash") else "Pendiente de actualizar por SSH"
         table.rows=[dict(key=r["key"],name=r["name"],address=r.get("address",r["server_allowed"]),state=status(r),
                          handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
-                         config_state="Local / no verificada en dispositivo" if r["managed"] else "No importada")
+                         config_state=config_state(r))
                     for r in s.get("clients",[])]
         table.update()
     update()

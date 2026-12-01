@@ -3,12 +3,15 @@ import asyncio
 from collections import deque
 from contextlib import closing
 import json
+import os
+import hashlib
+import re
 import sqlite3
 import subprocess
 import time
 from pathlib import Path
 
-DB = Path("/var/lib/mivpn/web/monitor.db")
+DB = Path(os.environ.get("MIVPN_DB_PATH", "/var/lib/mivpn/web/monitor.db"))
 ADMIN = "/usr/local/sbin/mivpn-admin"
 
 def rpc(action, **kwargs):
@@ -39,6 +42,8 @@ def init():
           PRIMARY KEY(bucket, peer));
         CREATE TABLE IF NOT EXISTS events (
           timestamp INTEGER, action TEXT, peer TEXT, success INTEGER);
+        CREATE TABLE IF NOT EXISTS deployments (
+          peer TEXT PRIMARY KEY, digest TEXT NOT NULL, host TEXT NOT NULL, timestamp INTEGER NOT NULL);
         """)
 
 def event(action, peer, ok):
@@ -113,3 +118,41 @@ class Monitor:
             await asyncio.sleep(2)
 
 monitor = Monitor()
+
+
+def deployed():
+    with closing(connect()) as db:
+        return {key: (digest, host, ts) for key,digest,host,ts in
+                db.execute("SELECT peer,digest,host,timestamp FROM deployments")}
+
+def deploy(key, host, user, port=22):
+    """Stage an exported profile on a prepared Linux target; do not activate."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", host or ""):
+        raise RuntimeError("Host SSH no válido")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user or ""):
+        raise RuntimeError("Usuario SSH no válido")
+    if not 1 <= int(port) <= 65535:
+        raise RuntimeError("Puerto SSH no válido")
+    config = rpc("export",key=key)["config"]
+    home = Path("/var/lib/mivpn/web/.ssh")
+    try:
+        p = subprocess.run(
+            ["/usr/bin/ssh", "-F", "/dev/null", "-T",
+             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+             "-o", "StrictHostKeyChecking=yes",
+             "-o", "GlobalKnownHostsFile=/dev/null",
+             "-o", "UserKnownHostsFile="+str(home/"known_hosts"),
+             "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes",
+             "-o", "ForwardAgent=no", "-i", str(home/"id_ed25519"),
+             "-p", str(port), "--", user+"@"+host,
+             "sudo -n /usr/local/sbin/mivpn-client-stage"],
+            input=config, text=True, capture_output=True, timeout=30)
+    except (OSError,subprocess.TimeoutExpired):
+        raise RuntimeError("No se pudo completar la conexión SSH")
+    if p.returncode:
+        raise RuntimeError("Despliegue rechazado: revisa la clave SSH, host conocido, helper y túnel remoto")
+    digest=hashlib.sha256(config.encode()).hexdigest()
+    with closing(connect()) as db,db:
+        db.execute("INSERT INTO deployments VALUES(?,?,?,?) ON CONFLICT(peer) DO UPDATE SET "
+                   "digest=excluded.digest,host=excluded.host,timestamp=excluded.timestamp",
+                   (key,digest,host,int(time.time())))

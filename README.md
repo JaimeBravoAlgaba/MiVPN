@@ -90,6 +90,47 @@ El instalador no sobrescribe un túnel diferente ni activa el túnel por defecto
 En Windows/macOS importa el archivo con la aplicación oficial; Android/iOS
 pueden escanear el QR. Las configuraciones exportadas contienen claves privadas.
 
+## Desplegar desde la interfaz por SSH (Linux)
+
+Opcionalmente, prepara un equipo Linux de confianza. Copia el repositorio al
+equipo destino y ejecuta allí (sustituye el usuario por tu cuenta SSH):
+
+```bash
+sudo bash scripts/prepare_remote_client.sh ubuntu
+```
+
+El script instala WireGuard, el helper remoto root-only y una regla sudo limitada
+a dicho helper sin argumentos. No inicia ni modifica un túnel existente.
+
+En el NUC, crea una clave dedicada al gestor (solo la primera vez):
+
+```bash
+sudo install -d -o mivpn -g mivpn -m 0700 /var/lib/mivpn/web/.ssh
+sudo -u mivpn -H ssh-keygen -t ed25519 -N '' -f /var/lib/mivpn/web/.ssh/id_ed25519
+sudo -u mivpn -H ssh-copy-id -i /var/lib/mivpn/web/.ssh/id_ed25519.pub ubuntu@IP_CLIENTE
+```
+
+Comprueba la huella de la clave de host contra la del equipo destino antes de
+aceptarla. No desactives la verificación de claves de host. El equipo debe ser
+accesible desde el NUC sin depender del túnel que se está instalando.
+
+En Clientes, selecciona el perfil y pulsa Desplegar SSH. La operación instala
+/etc/wireguard/mivpn.conf y devuelve éxito solo cuando el helper termina.
+Rechaza configuraciones avanzadas o cambios sobre una interfaz mivpn activa.
+La interfaz muestra la última entrega, no presume que el túnel esté activo.
+
+Desde una consola local del cliente activa el túnel y, si funciona, habilita
+el arranque automático:
+
+```bash
+sudo systemctl start wg-quick@mivpn
+sudo wg show mivpn
+sudo systemctl enable wg-quick@mivpn
+```
+
+No actives un túnel completo desde una sesión SSH que dependa de la ruta que
+puede cambiar. Los clientes no Linux usan importación manual o QR.
+
 ## Actualizar
 
 ```bash
@@ -114,9 +155,10 @@ WireGuard sigue funcionando independientemente.
 - Deshabilitar conserva las claves y reserva la IP; eliminar revoca el peer y
   borra el registro activo, pero backups y originales importados pueden conservar
   copias privadas. Los backups deben protegerse.
-- Los cambios de configuración del dispositivo no se aplican remotamente en 0.1.
-  SSH remoto, TLS directo, gestión avanzada y recuperación automática tras un
-  corte de energía durante una transacción quedan pendientes.
+- Los perfiles pueden instalarse en un cliente Linux preparado mediante SSH,
+  con el túnel detenido. La activación, la actualización de túneles activos,
+  TLS directo, gestión avanzada y recuperación automática tras un corte de
+  energía durante una transacción quedan pendientes.
 - El bloqueo coordina MiVPN, no procesos externos. No edites wg0.conf ni ejecutes
   wg set simultáneamente. Valida en un entorno de prueba antes del uso real.
 
