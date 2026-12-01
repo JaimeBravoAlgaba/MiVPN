@@ -324,6 +324,8 @@ def clients():
         ui.button("Nuevo cliente", icon="add", on_click=lambda: editor())
         ui.space()
         ui.label("Actualización automática").classes("text-xs text-grey-5")
+    # Dialogs must be siblings, not children of the settings dialog that closes.
+    dialog_host = ui.column().classes("w-full gap-0")
     warning = ui.label().classes("text-amber-400")
     cols = [{"name":k,"label":v,"field":k,"align":"left","sortable":True} for k,v in
             [("name","Nombre"),("address","IP / rutas"),("state","Estado"),("handshake_text","Último handshake"),
@@ -387,12 +389,20 @@ def clients():
                 ui.download.content(result["config"], result["id"]+".conf")
                 return
             buf = io.BytesIO()
-            qrcode.make(result["config"]).save(buf,format="PNG")
-            with ui.dialog() as d, ui.card():
-                ui.label("Contiene la clave privada. No compartir.").classes("text-amber-400")
-                ui.image("data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode()).classes("w-80 max-w-full")
-                ui.button("Cerrar",on_click=d.close)
-            d.open()
+            code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                                 box_size=10,border=4)
+            code.add_data(result["config"])
+            code.make(fit=True)
+            code.make_image(fill_color="black",back_color="white").save(buf,format="PNG")
+            source="data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode("ascii")
+            with dialog_host:
+                with ui.dialog() as d, ui.card().classes("w-full max-w-xl items-center"):
+                    ui.label("QR WireGuard · "+r["name"]).classes("text-xl font-bold")
+                    ui.label("Escanea desde la aplicación WireGuard.").classes("text-sm")
+                    ui.label("Contiene la clave privada. No compartir.").classes("text-amber-400")
+                    ui.image(source).props("fit=contain").classes("w-full max-w-[480px] bg-white").style("image-rendering: pixelated").mark("wireguard-qr")
+                    ui.button("Cerrar",on_click=d.close)
+                d.open()
         except Exception as e:
             ui.notify(str(e),type="negative")
     def confirm(key,action):
@@ -466,7 +476,8 @@ def clients():
                 def click():
                     if guard():
                         d.close()
-                        fn()
+                        with dialog_host:
+                            fn()
                 return click
 
             edit_button=ui.button("Editar perfil",icon="edit",on_click=launch(lambda:edit(key))).props("flat no-caps align=left").classes("w-full")
@@ -573,10 +584,12 @@ def clients():
         if not r or not r["managed"]:
             return
         if action=="settings":
-            settings(key)
+            with dialog_host:
+                settings(key)
             return
         if action=="deploy":
-            deploy_dialog(key)
+            with dialog_host:
+                deploy_dialog(key)
             return
         if action not in ("start","stop","status") or key in remote.BUSY or not remote.target(key):
             return

@@ -42,7 +42,7 @@ jobs:
           exit 1
       - name: Client settings browser regression
         run: |
-          python -m pip install playwright
+          python -m pip install playwright zxing-cpp
           python -m playwright install --with-deps chromium
           python -c 'import json,hashlib; salt=bytes(16); open("/tmp/mivpn-ui.json","w").write(json.dumps({"secret":"test-only-secret","salt":salt.hex(),"hash":hashlib.scrypt(b"test-password",salt=salt,n=16384,r=8,p=1).hex()}))'
           MIVPN_WEB_CONFIG=/tmp/mivpn-ui.json MIVPN_DB_PATH=/tmp/mivpn-ui.db python tests/ui_fixture.py > /tmp/mivpn-ui.log 2>&1 &

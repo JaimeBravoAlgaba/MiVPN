@@ -34,7 +34,7 @@ def operate(key,action,**kw):
     return state.copy()
 def rpc(action,**kw):
     if action=="export":
-        return {"config":"[Interface]\nAddress = 10.0.0.11/32\n","id":"test"}
+        return {"config":("[Interface]\nPrivateKey = "+"A"*43+"=\nAddress = 10.0.0.11/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = "+"B"*43+"=\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"),"id":"test"}
     raise AssertionError("Unexpected mutation: "+action)
 b.monitor.loop=monitor_loop
 b.deployed=lambda:{KEY:("same",DEST[0],0)}
