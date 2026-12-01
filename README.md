@@ -1,22 +1,42 @@
 # MiVPN
 
-Panel NiceGUI para un servidor WireGuard existente (Ubuntu/Debian, interfaz wg0).
-Versión inicial 0.1, pendiente de validación en el NUC real. El gestor no reinstala ni
-reinicia WireGuard. No subas claves, archivos .conf, registros ni backups a GitHub.
+Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
+Instala desde cero o conserva una instalación existente. Versión 0.2, pendiente
+de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
 
 ```bash
+mkdir -p ~/Server
 cd ~/Server
 git clone https://github.com/JaimeBravoAlgaba/MiVPN.git
 cd MiVPN
-sudo bash scripts/install.sh "$HOME/Server/clients"
+sudo bash scripts/install.sh
 ```
 
 La instalación crea un usuario de servicio no privilegiado, un helper root limitado,
 un entorno virtual en /opt/mivpn y un servicio systemd independiente. Solicita una
-contraseña de administrador. Importa copias de los clientes existentes (clientN/clientN.conf),
-sin alterar los originales ni registrar automáticamente los que no estén activos.
+contraseña de administrador.
+
+Si no existe /etc/wireguard/wg0.conf, genera una clave nueva, configura wg0 con
+10.0.0.1/24 y UDP 51820, detecta la interfaz de la ruta IPv4 por defecto y
+habilita WireGuard. No genera clientes automáticamente. Si ya existe wg0.conf,
+lo conserva; las instalaciones anteriores ajenas a MiVPN no se modifican.
+
+Reutiliza el NAT y las reglas UFW/iptables existentes que reconoce. Solo añade
+las reglas necesarias que falten; no cambia políticas, no vacía el firewall,
+no sobrescribe /etc/iptables/rules.v4 ni rules.v6 y no toca File Browser ni SSH.
+En una instalación nueva, mivpn-network.service garantiza las reglas aditivas
+al arrancar, después del firewall persistente y antes de WireGuard.
+No administra reglas nftables nativas ni políticas de firewall complejas; deben
+revisarse manualmente. El instalador no configura el router ni resuelve CG-NAT.
+
+Opcionalmente, establece un endpoint predeterminado para los clientes:
+`sudo bash scripts/install.sh --endpoint vpn.example.com:51820`.
+Si no lo indicas, puedes rellenarlo al crear cada cliente. Para importar una
+instalación anterior, añade la ruta de clientes como argumento posicional:
+`sudo bash scripts/install.sh "$HOME/Server/clients"`.
+
 Comprueba el estado antes de probar una modificación:
 
 ```bash
@@ -29,12 +49,12 @@ python3 scripts/mivpn list
 Desde tu ordenador, abre un túnel SSH (sustituye NUC6CAY por su IP si es necesario):
 
 ```bash
-ssh -N -L 8080:127.0.0.1:8080 server@NUC6CAY
+ssh -N -L 8081:127.0.0.1:8081 server@NUC6CAY
 ```
 
-Abre http://127.0.0.1:8080 en el navegador. El transporte entre ordenador y NUC
+Abre http://127.0.0.1:8081 en el navegador. El transporte entre ordenador y NUC
 está cifrado por SSH. La web escucha exclusivamente en loopback. No abras el
-puerto 8080 en el router. Acceso directo LAN/VPN con HTTPS queda pendiente.
+puerto 8081 en el router. File Browser conserva el puerto 8080. Acceso directo LAN/VPN con HTTPS queda pendiente.
 
 ## Funciones
 
@@ -139,7 +159,8 @@ git pull
 sudo bash scripts/install.sh
 ```
 
-Esto reinicia solamente MiVPN. Para detenerlo: sudo systemctl stop mivpn.
+Esto reinicia solamente MiVPN y comprueba la red si fue creada por el instalador.
+No reinicia un túnel WireGuard activo. Para detener el panel: sudo systemctl stop mivpn.
 WireGuard sigue funcionando independientemente.
 
 ## Datos y límites
@@ -151,7 +172,8 @@ WireGuard sigue funcionando independientemente.
 - No se almacenan contenidos de comunicaciones. El tráfico histórico empieza
   al instalar el gestor; reinicios de contadores pueden causar subestimaciones.
 - Edición de red limitada a peers IPv4 /32 en la subred del servidor; no gestiona
-  rutas site-to-site, NAT, firewall ni cambios de infraestructura.
+  rutas site-to-site ni cambios de infraestructura desde la interfaz web.
+  El instalador sí prepara NAT y firewall para la configuración inicial IPv4.
 - Deshabilitar conserva las claves y reserva la IP; eliminar revoca el peer y
   borra el registro activo, pero backups y originales importados pueden conservar
   copias privadas. Los backups deben protegerse.

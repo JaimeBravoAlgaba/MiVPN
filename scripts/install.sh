@@ -1,18 +1,35 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-[[ $EUID -eq 0 ]] || { echo "Ejecuta sudo bash scripts/install.sh [ruta-clientes]"; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "Ejecuta sudo bash scripts/install.sh [--endpoint HOST:51820] [ruta-clientes]"; exit 1; }
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
-command -v wg >/dev/null
-test -f /etc/wireguard/wg0.conf
-wg show wg0 >/dev/null
+ENDPOINT=""
+LEGACY=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --endpoint) [[ $# -ge 2 ]] || exit 1; ENDPOINT="$2"; shift 2 ;;
+        --help) echo "Uso: sudo bash scripts/install.sh [--endpoint HOST:51820] [ruta-clientes]"; exit 0 ;;
+        -*) echo "Opción desconocida: $1"; exit 1 ;;
+        *) [[ -z "$LEGACY" ]] || exit 1; LEGACY="$1"; shift ;;
+    esac
+done
+if [[ -n "$LEGACY" && ! -d "$LEGACY" ]]; then
+    echo "No existe la carpeta de clientes indicada"; exit 1
+fi
+if ! systemctl is-active --quiet mivpn.service && [[ -n "$(ss -H -ltn 'sport = :8081')" ]]; then
+    echo "El puerto TCP 8081 está ocupado. No se modifica la red."; exit 1
+fi
 apt-get update
-apt-get install -y python3-venv sudo
+apt-get install -y wireguard python3-venv sudo iptables iproute2
+
 getent passwd mivpn >/dev/null || useradd --system --user-group --home-dir /var/lib/mivpn/web --shell /usr/sbin/nologin mivpn
 install -d -m 0755 /opt/mivpn /var/lib/mivpn
 install -d -m 0700 /var/lib/mivpn/private
 install -d -o mivpn -g mivpn -m 0700 /var/lib/mivpn/web
 install -d -o root -g mivpn -m 0750 /etc/mivpn
+if [[ -n "$ENDPOINT" || ! -f /etc/mivpn/defaults.json ]]; then
+    python3 "$ROOT/scripts/set_defaults.py" "$ENDPOINT"
+fi
 install -o root -g root -m 0755 "$ROOT/mivpn_admin.py" /usr/local/sbin/mivpn-admin
 install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" /opt/mivpn/
 python3 -m venv /opt/mivpn/venv
@@ -31,11 +48,13 @@ chmod 0440 /etc/mivpn/sudoers.tmp
 visudo -cf /etc/mivpn/sudoers.tmp
 install -m 0440 /etc/mivpn/sudoers.tmp /etc/sudoers.d/mivpn
 rm /etc/mivpn/sudoers.tmp
-if [[ $# -gt 0 ]]; then
-    /usr/local/sbin/mivpn-admin --import "$1"
+# Prepare WireGuard only after the web dependencies and password are ready.
+bash "$ROOT/scripts/setup_wireguard.sh"
+if [[ -n "$LEGACY" ]]; then
+    /usr/local/sbin/mivpn-admin --import "$LEGACY"
 fi
 install -m 0644 "$ROOT/scripts/mivpn.service" /etc/systemd/system/mivpn.service
 systemctl daemon-reload
 systemctl enable mivpn.service
 systemctl restart mivpn.service
-echo "MiVPN instalado. Acceso mediante túnel SSH a 127.0.0.1:8080."
+echo "MiVPN instalado. Acceso mediante túnel SSH a 127.0.0.1:8081."

@@ -16,6 +16,8 @@ import qrcode
 import backend as b
 
 CONFIG = json.loads(Path(os.environ.get("MIVPN_WEB_CONFIG", "/etc/mivpn/web.json")).read_text())
+DEFAULTS_FILE = Path("/etc/mivpn/defaults.json")
+DEFAULTS = json.loads(DEFAULTS_FILE.read_text()) if DEFAULTS_FILE.exists() else {}
 SESSION_EPOCH = secrets.token_hex(16)
 attempts = []
 task = None
@@ -183,10 +185,10 @@ def editor(row=None):
     row = row or {}
     s = b.monitor.snapshot
     editing = bool(row)
-    endpoint_default = ""
+    endpoint_default = DEFAULTS.get("endpoint", "")
     if not editing:
         endpoints = {r.get("client_endpoint") for r in s.get("clients",[]) if r.get("client_endpoint")}
-        if len(endpoints) == 1:
+        if not endpoint_default and len(endpoints) == 1:
             endpoint_default = next(iter(endpoints))
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl"):
         ui.label("Editar cliente" if editing else "Nuevo cliente").classes("text-xl font-bold")
@@ -440,5 +442,5 @@ def diagnostics():
              pagination=15).classes("w-full")
     ui.button("Actualizar",on_click=lambda: ui.navigate.to("/diagnostics"))
 
-ui.run(host="127.0.0.1",port=8080,storage_secret=CONFIG["secret"],title="MiVPN",
+ui.run(host="127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
        show=False,reload=False,fastapi_docs=False)

@@ -212,7 +212,9 @@ def clean_name(value):
 
 def options(req, iface, previous=None):
     old = previous or {}
-    endpoint = validate_endpoint(req.get("endpoint", old.get("endpoint", "")))
+    defaults = Path("/etc/mivpn/defaults.json")
+    default_endpoint = json.loads(defaults.read_text()).get("endpoint", "") if defaults.exists() else ""
+    endpoint = validate_endpoint(req.get("endpoint", old.get("endpoint", default_endpoint)))
     allowed = ", ".join(str(n) for n in networks(req.get("routes", old.get("routes", "0.0.0.0/0"))))
     if not allowed:
         raise Error("AllowedIPs del cliente vacío")

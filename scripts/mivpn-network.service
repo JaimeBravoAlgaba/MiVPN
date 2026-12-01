@@ -1,0 +1,13 @@
+[Unit]
+Description=MiVPN additive WireGuard network setup
+Wants=network-online.target
+After=network-online.target ufw.service netfilter-persistent.service nftables.service
+Before=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mivpn-network
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
