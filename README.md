@@ -131,20 +131,49 @@ automáticamente. Los peers sin configuración local se muestran en solo lectura
 Configuraciones con múltiples direcciones, peers o parámetros avanzados no se
 editan automáticamente; se conservan.
 
-## Instalar en otro equipo
+## Instalar un cliente sin SSH
 
-Descarga el archivo .conf y copia scripts/install_client.sh al dispositivo.
-En Ubuntu/Debian, desde una consola local:
+Para un cliente ya creado: **Clientes → ⚙️ → Exportar configuración → Descargar .conf**.
+Transfiere el archivo de forma segura al nuevo equipo y guárdalo como `mivpn.conf`.
+
+### Ubuntu / Debian
 
 ```bash
-sudo bash install_client.sh client.conf
-sudo systemctl start wg-quick@mivpn
-sudo systemctl enable wg-quick@mivpn
+sudo apt update
+sudo apt install -y wireguard resolvconf
+sudo install -m 600 mivpn.conf /etc/wireguard/mivpn.conf
 ```
 
-El instalador no sobrescribe un túnel diferente ni activa el túnel por defecto.
-En Windows/macOS importa el archivo con la aplicación oficial; Android/iOS
-pueden escanear el QR. Las configuraciones exportadas contienen claves privadas.
+Ejecuta los comandos desde la carpeta que contiene el archivo descargado.
+No sobrescribas un perfil existente de otro cliente.
+
+```bash
+sudo systemctl start wg-quick@mivpn    # Conectar
+sudo systemctl stop wg-quick@mivpn     # Desconectar
+sudo wg show mivpn                     # Estado
+sudo systemctl enable wg-quick@mivpn  # Arranque automático (opcional)
+sudo systemctl disable wg-quick@mivpn # Desactivar arranque automático
+```
+
+Alternativamente, usa `sudo bash install_client.sh mivpn.conf` con
+[`scripts/install_client.sh`](scripts/install_client.sh) descargado del repositorio.
+
+### Windows / macOS
+
+Instala [WireGuard](https://www.wireguard.com/install/), importa el archivo
+`.conf` y activa el túnel.
+
+### Android / iOS
+
+Instala WireGuard e importa el archivo `.conf` o escanea el QR:
+**Clientes → ⚙️ → Exportar configuración → Mostrar QR**.
+
+### Desde fuera de la red local
+
+No necesitas SSH ni acceso LAN. El endpoint público del perfil debe ser accesible.
+Para descargar el perfil desde fuera, usa otro dispositivo ya conectado a la VPN
+(`https://10.0.0.1:8081`) o llévalo contigo previamente.
+Un perfil por dispositivo; no compartas los archivos ni los QR (contienen claves privadas).
 
 ## Configuración automática por SSH (Linux)
 
