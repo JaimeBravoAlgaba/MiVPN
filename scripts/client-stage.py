@@ -1,6 +1,10 @@
 #!/usr/bin/python3 -I
 """Remote helper. Only accepts a restricted WireGuard client config on stdin."""
 import base64
+import fcntl
+import json
+import subprocess
+import time
 import ipaddress
 import os
 from pathlib import Path
@@ -62,31 +66,142 @@ def canonical(raw):
     return "".join("["+name+"]\n"+"".join(k+" = "+v+"\n" for k,v in values.items())+"\n"
                    for name,values in (("Interface",i),("Peer",p)))
 
+UNIT = "wg-quick@mivpn.service"
+TIMER = "mivpn-activation-rollback.timer"
+PENDING = Path("/run/mivpn-activation.json")
+
+def run(*args, stdin=None, check=True, timeout=30):
+    p = subprocess.run(args, input=stdin, text=True, capture_output=True, timeout=timeout)
+    if check and p.returncode:
+        raise ValueError("Falló " + args[0].rsplit("/",1)[-1])
+    return p
+
+def active():
+    return Path("/sys/class/net/mivpn").exists()
+
+def enabled():
+    return run("/usr/bin/systemctl","is-enabled",UNIT,check=False).returncode == 0
+
+def identity(config):
+    for line in config.splitlines():
+        if line.startswith("PrivateKey = "):
+            return run("/usr/bin/wg","pubkey",stdin=line.split(" = ",1)[1]+"\n").stdout.strip()
+    raise ValueError("Sin clave")
+
+def stage(raw, expected=None):
+    config=canonical(raw)
+    if expected and identity(config)!=expected:
+        raise ValueError("El perfil no corresponde al cliente")
+    if not Path("/usr/bin/wg-quick").is_file() or not TARGET.parent.is_dir():
+        raise ValueError("WireGuard no preparado")
+    if TARGET.is_symlink():
+        raise ValueError("Enlace simbólico rechazado")
+    if TARGET.exists():
+        previous=canonical(TARGET.read_text())
+        if previous==config:
+            return
+        if active():
+            raise ValueError("Detén el túnel antes de actualizar")
+        if identity(previous)!=identity(config):
+            raise ValueError("Existe un perfil de otro cliente; no se sobrescribe")
+        write(TARGET.parent/"mivpn.conf.previous",TARGET.read_text())
+    elif active():
+        raise ValueError("Interfaz activa sin perfil")
+    write(TARGET,config)
+
+def require_identity(expected):
+    if not expected or TARGET.is_symlink() or not TARGET.is_file() or identity(canonical(TARGET.read_text()))!=expected:
+        raise ValueError("El dispositivo no contiene el perfil seleccionado")
+    if active():
+        actual=run("/usr/bin/wg","show","mivpn","public-key").stdout.strip()
+        if actual!=expected:
+            raise ValueError("El túnel activo pertenece a otro perfil")
+
+def direct_route(manager):
+    # Only permit management over a directly connected IPv4 LAN, never the VPN.
+    address=ipaddress.IPv4Address(manager)
+    if address.is_loopback or address.is_unspecified or address.is_multicast:
+        raise ValueError("Dirección de administración no válida")
+    route=json.loads(run("/usr/sbin/ip","-j","-4","route","get",str(address)).stdout)[0]
+    if route.get("gateway") or route.get("dev") in (None,"lo","mivpn","wg0") or route.get("type")=="local":
+        raise ValueError("La administración debe realizarse por una red local directa")
+
+def handshake():
+    if not active():
+        return 0
+    data=run("/usr/bin/wg","show","mivpn","latest-handshakes").stdout.splitlines()
+    return max((int(x.split()[1]) for x in data),default=0)
+
+def status():
+    return {"active":active(),"enabled":enabled(),"handshake":handshake()}
+
+def control(req):
+    action=req.get("action")
+    expected=req.get("key")
+    if action=="stage":
+        stage(req["config"],expected)
+        return status()
+    require_identity(expected)
+    if action=="status":
+        return status()
+    direct_route(req["manager"])
+    if action=="start":
+        if active():
+            raise ValueError("El túnel ya está activo")
+        if enabled():
+            raise ValueError("Deshabilita primero el arranque automático")
+        if run("/usr/bin/systemctl","is-active","--quiet",TIMER,check=False).returncode==0:
+            raise ValueError("Hay otra activación pendiente")
+        token=req["token"]
+        if not re.fullmatch(r"[a-f0-9]{32}",token):
+            raise ValueError("Token no válido")
+        write(PENDING,json.dumps({"token":token,"key":expected,"since":int(time.time())}))
+        run("/usr/bin/systemd-run","--unit=mivpn-activation-rollback","--on-active=90s",
+            "/usr/bin/systemctl","stop",UNIT)
+        run("/usr/bin/systemctl","start",UNIT,timeout=45)
+        return status()
+    if action=="confirm":
+        pending=json.loads(PENDING.read_text())
+        if pending["token"]!=req["token"] or pending["key"]!=expected:
+            raise ValueError("Activación no reconocida")
+        if not active() or handshake()<pending["since"]:
+            raise ValueError("Todavía no hay handshake verificado")
+        if run("/usr/bin/systemctl","is-active","--quiet",TIMER,check=False).returncode:
+            raise ValueError("La ventana de confirmación ha terminado")
+        run("/usr/bin/systemctl","stop",TIMER)
+        PENDING.unlink(missing_ok=True)
+        return status()
+    if action=="stop":
+        run("/usr/bin/systemctl","stop",UNIT)
+        return status()
+    if action=="boot":
+        if req.get("enabled") is True:
+            if not active() or not handshake() or time.time()-handshake()>180:
+                raise ValueError("Verifica el túnel antes de habilitar el arranque")
+            if run("/usr/bin/systemctl","is-active","--quiet",TIMER,check=False).returncode==0:
+                raise ValueError("Activación pendiente de confirmar")
+            run("/usr/bin/systemctl","enable",UNIT)
+        elif req.get("enabled") is False:
+            run("/usr/bin/systemctl","disable",UNIT)
+        else:
+            raise ValueError("Estado de arranque inválido")
+        return status()
+    raise ValueError("Operación desconocida")
+
 def main():
     if os.geteuid()!=0 or len(sys.argv)!=1:
         raise ValueError("requires root and no arguments")
     os.umask(0o077)
-    raw=sys.stdin.read(65537)
-    if len(raw)>65536:
+    raw=sys.stdin.read(131073)
+    if len(raw)>131072:
         raise ValueError("too large")
-    config=canonical(raw)
-    if not Path("/usr/bin/wg-quick").is_file() or not TARGET.parent.is_dir():
-        raise ValueError("WireGuard not prepared")
-    if TARGET.is_symlink():
-        raise ValueError("symlink not allowed")
-    if TARGET.exists():
-        previous=TARGET.read_text()
-        if canonical(previous)==config:
-            return
-        if Path("/sys/class/net/mivpn").exists():
-            raise ValueError("active tunnel: stop locally first")
-        if not (TARGET.parent/"mivpn.conf.previous").exists():
-            write(TARGET.parent/"mivpn.conf.previous",previous)
+    with open("/run/mivpn-client.lock","a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if raw.lstrip().startswith("{"):
+            print(json.dumps({"ok":True,**control(json.loads(raw))}))
         else:
-            raise ValueError("existing backup: review locally before another update")
-    elif Path("/sys/class/net/mivpn").exists():
-        raise ValueError("active interface")
-    write(TARGET,config)
+            stage(raw)
+            print("OK")
 
 def write(path,content):
     fd,tmp=tempfile.mkstemp(dir=path.parent)
@@ -104,7 +219,6 @@ def write(path,content):
 if __name__=="__main__":
     try:
         main()
-        print("OK")
-    except (ValueError,KeyError,OSError):
-        print("Configuración rechazada",file=sys.stderr)
+    except (ValueError,KeyError,OSError,TypeError,subprocess.SubprocessError) as e:
+        print(json.dumps({"ok":False,"error":str(e) if isinstance(e,ValueError) else "Operación remota rechazada"}))
         sys.exit(1)

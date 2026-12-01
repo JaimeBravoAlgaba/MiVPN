@@ -31,7 +31,9 @@ if [[ -n "$ENDPOINT" || ! -f /etc/mivpn/defaults.json ]]; then
     python3 "$ROOT/scripts/set_defaults.py" "$ENDPOINT"
 fi
 install -o root -g root -m 0755 "$ROOT/mivpn_admin.py" /usr/local/sbin/mivpn-admin
-install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" /opt/mivpn/
+install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" "$ROOT/remote.py" /opt/mivpn/
+install -d -m 0755 /opt/mivpn/scripts
+install -o root -g root -m 0644 "$ROOT/scripts/client-stage.py" /opt/mivpn/scripts/
 # Only application dependencies need to be readable by the service account.
 # Keep the restrictive umask for passwords, keys and private data.
 (
@@ -42,7 +44,7 @@ install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" /opt/mivpn/
 # Also repair environments created by previous installer versions.
 chgrp -R mivpn /opt/mivpn/venv
 chmod -R g+rX,g-w,o-w /opt/mivpn/venv
-sudo -u mivpn -- /opt/mivpn/venv/bin/python -c 'import nicegui, qrcode; print("Entorno Python accesible para MiVPN.")'
+sudo -u mivpn -- /opt/mivpn/venv/bin/python -c 'import nicegui, qrcode, paramiko; print("Entorno Python accesible para MiVPN.")'
 if [[ ! -f /etc/mivpn/web.json ]]; then
     python3 -c 'import getpass,hashlib,json,secrets
 p=getpass.getpass("Contraseña MiVPN (mínimo 12 caracteres): ")

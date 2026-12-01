@@ -44,6 +44,9 @@ def init():
           timestamp INTEGER, action TEXT, peer TEXT, success INTEGER);
         CREATE TABLE IF NOT EXISTS deployments (
           peer TEXT PRIMARY KEY, digest TEXT NOT NULL, host TEXT NOT NULL, timestamp INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS remote_hosts (
+          peer TEXT PRIMARY KEY, host TEXT NOT NULL, user TEXT NOT NULL, port INTEGER NOT NULL,
+          fingerprint TEXT NOT NULL);
         """)
 
 def event(action, peer, ok):
