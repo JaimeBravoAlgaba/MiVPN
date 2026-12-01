@@ -1,6 +1,7 @@
 [Unit]
 Description=MiVPN WireGuard Manager
-After=network.target wg-quick@wg0.service
+Wants=network-online.target
+After=network-online.target wg-quick@wg0.service ufw.service netfilter-persistent.service
 
 [Service]
 Type=simple
@@ -9,6 +10,7 @@ Group=mivpn
 WorkingDirectory=/var/lib/mivpn/web
 UMask=0077
 Environment=PYTHONUNBUFFERED=1
+ExecStartPre=+/usr/local/sbin/mivpn-web-network
 ExecStart=/opt/mivpn/venv/bin/python /opt/mivpn/app.py
 Restart=on-failure
 RestartSec=3

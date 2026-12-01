@@ -1,4 +1,5 @@
 """SSH enrollment and control. Passwords are transient; host keys are pinned."""
+import asyncio
 import base64
 from contextlib import closing, contextmanager
 import hashlib
@@ -240,3 +241,70 @@ def operate(key,action,**kwargs):
                 pass
             time.sleep(2)
         raise RuntimeError("Activación no confirmada. Si el túnel se inició, la reversión temporizada lo detendrá.")
+
+
+# Shared status cache: no SSH polling per browser. Errors mean unknown, not stopped.
+STATUS={}
+BUSY=set()
+
+def targets():
+    with closing(b.connect()) as db:
+        return {key:(host,user,port,pin) for key,host,user,port,pin in
+                db.execute("SELECT peer,host,user,port,fingerprint FROM remote_hosts")}
+
+def cached(key):
+    item=STATUS.get(key)
+    if not item or time.monotonic()-item[0]>35:
+        return None
+    return item[1]
+
+def remember(key, result):
+    STATUS[key]=(time.monotonic(),result)
+
+async def poll_status():
+    sem=asyncio.Semaphore(4)
+    async def check(key,dest):
+        if key in BUSY:
+            return
+        async with sem:
+            try:
+                result=await asyncio.to_thread(call,*dest,"status",key)
+            except Exception:
+                result=None
+            if key not in BUSY:
+                remember(key,result)
+    while True:
+        try:
+            current=targets()
+            peers={r["key"] for r in b.monitor.snapshot.get("clients",[]) if r.get("managed")}
+            for key in list(STATUS):
+                if key not in current or key not in peers:
+                    STATUS.pop(key,None)
+            await asyncio.gather(*(check(key,dest) for key,dest in current.items() if key in peers))
+        except Exception:
+            pass
+        await asyncio.sleep(10)
+
+def row_status(row, managed_remote, result, busy=False, now=None):
+    """Distinguish local tunnel state from recent authenticated VPN activity."""
+    now=time.time() if now is None else now
+    recent=bool(row.get("handshake") and 0<=now-row["handshake"]<=180)
+    if not row.get("enabled"):
+        label,color="Deshabilitado","grey-6"
+    elif result is not None and not result["active"]:
+        label,color="Desconectado","grey-6"
+    elif recent:
+        label,color="Actividad reciente","green-7"
+    elif result is not None and result["active"]:
+        label,color="Túnel activo · sin tráfico reciente","amber-8"
+    elif managed_remote:
+        label,color="SSH sin verificar","grey-6"
+    else:
+        label,color=("Sin actividad reciente" if row.get("handshake") else "Nunca conectado"),"grey-6"
+    action=None
+    if managed_remote and result is not None:
+        if result["active"]:
+            action="stop"
+        elif row.get("enabled"):
+            action="start"
+    return {"state":label,"state_color":color,"action":action,"busy":busy}

@@ -1,4 +1,4 @@
-"""MiVPN web UI. Localhost only; use an authenticated SSH tunnel."""
+"""MiVPN web UI. HTTPS on private networks; localhost fallback for tests."""
 import asyncio
 import base64
 import csv
@@ -15,13 +15,18 @@ from nicegui import app, ui, run
 import qrcode
 import backend as b
 import remote
+import web_access
 
 CONFIG = json.loads(Path(os.environ.get("MIVPN_WEB_CONFIG", "/etc/mivpn/web.json")).read_text())
 DEFAULTS_FILE = Path("/etc/mivpn/defaults.json")
 DEFAULTS = json.loads(DEFAULTS_FILE.read_text()) if DEFAULTS_FILE.exists() else {}
+ACCESS = web_access.load(os.environ.get("MIVPN_ACCESS_CONFIG", "/etc/mivpn/web-access.json"))
+if ACCESS:
+    app.add_middleware(web_access.NetworkGuard, networks=ACCESS["networks"])
 SESSION_EPOCH = secrets.token_hex(16)
 attempts = []
 task = None
+remote_task = None
 
 def authenticated():
     return (app.storage.user.get("epoch") == SESSION_EPOCH
@@ -41,18 +46,22 @@ def password_ok(password):
 
 @app.on_startup
 async def startup():
-    global task
+    global task, remote_task
     b.init()
     task = asyncio.create_task(b.monitor.loop())
+    remote_task = asyncio.create_task(remote.poll_status())
 
 @app.on_shutdown
 async def shutdown():
-    if task:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    for worker in (task, remote_task):
+        if worker:
+            worker.cancel()
+    for worker in (task, remote_task):
+        if worker:
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
 
 @ui.page("/login")
 def login():
@@ -561,5 +570,6 @@ def diagnostics():
              pagination=15).classes("w-full")
     ui.button("Actualizar",on_click=lambda: ui.navigate.to("/diagnostics"))
 
-ui.run(host="127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
-       show=False,reload=False,fastapi_docs=False)
+tls = {"ssl_certfile":"/etc/mivpn/web.crt","ssl_keyfile":"/etc/mivpn/web.key"} if ACCESS else {}
+ui.run(host="0.0.0.0" if ACCESS else "127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
+       show=False,reload=False,fastapi_docs=False,proxy_headers=False,**tls)

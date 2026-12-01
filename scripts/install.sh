@@ -20,7 +20,7 @@ if ! systemctl is-active --quiet mivpn.service && [[ -n "$(ss -H -ltn 'sport = :
     echo "El puerto TCP 8081 está ocupado. No se modifica la red."; exit 1
 fi
 apt-get update
-apt-get install -y wireguard python3-venv sudo iptables iproute2
+apt-get install -y wireguard python3-venv sudo iptables iproute2 openssl
 
 getent passwd mivpn >/dev/null || useradd --system --user-group --home-dir /var/lib/mivpn/web --shell /usr/sbin/nologin mivpn
 install -d -m 0755 /opt/mivpn /var/lib/mivpn
@@ -31,7 +31,7 @@ if [[ -n "$ENDPOINT" || ! -f /etc/mivpn/defaults.json ]]; then
     python3 "$ROOT/scripts/set_defaults.py" "$ENDPOINT"
 fi
 install -o root -g root -m 0755 "$ROOT/mivpn_admin.py" /usr/local/sbin/mivpn-admin
-install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" "$ROOT/remote.py" /opt/mivpn/
+install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" "$ROOT/remote.py" "$ROOT/web_access.py" /opt/mivpn/
 install -d -m 0755 /opt/mivpn/scripts
 install -o root -g root -m 0644 "$ROOT/scripts/client-stage.py" /opt/mivpn/scripts/
 # Only application dependencies need to be readable by the service account.
@@ -64,6 +64,7 @@ bash "$ROOT/scripts/setup_wireguard.sh"
 if [[ -n "$LEGACY" ]]; then
     /usr/local/sbin/mivpn-admin --import "$LEGACY"
 fi
+install -o root -g root -m 0755 "$ROOT/scripts/web-network.py" /usr/local/sbin/mivpn-web-network
 install -m 0644 "$ROOT/scripts/mivpn.service" /etc/systemd/system/mivpn.service
 systemctl daemon-reload
 systemctl enable mivpn.service
@@ -71,10 +72,12 @@ systemctl restart mivpn.service
 # Type=simple can report successful startup before Python has executed.
 if ! python3 - <<'PY'
 import time
+import ssl
 import urllib.request
 for _ in range(30):
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8081/login", timeout=1) as response:
+        context=ssl.create_default_context(cafile="/etc/mivpn/web.crt")
+        with urllib.request.urlopen("https://127.0.0.1:8081/login", timeout=1, context=context) as response:
             if response.status == 200:
                 break
     except OSError:
@@ -87,4 +90,5 @@ then
     journalctl -u mivpn.service -n 40 --no-pager
     exit 1
 fi
-echo "MiVPN instalado. Acceso mediante túnel SSH a 127.0.0.1:8081."
+echo "MiVPN instalado. Acceso HTTPS desde LAN y VPN:"
+python3 -c 'import json,ipaddress; c=json.load(open("/etc/mivpn/web-access.json")); print(*(f"https://{ipaddress.ip_interface(c[k]).ip}:8081" for k in ("lan","vpn")),sep="\n")'
