@@ -230,7 +230,7 @@ def operate(key,action,**kwargs):
             call(*dest,"start",key,token=token)
         except Exception:
             pass  # a route change may drop the initial connection
-        deadline=time.monotonic()+55
+        deadline=time.monotonic()+45
         while time.monotonic()<deadline:
             try:
                 current=call(*dest,"status",key)

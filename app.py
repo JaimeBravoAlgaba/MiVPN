@@ -14,6 +14,7 @@ from pathlib import Path
 from nicegui import app, ui, run
 import qrcode
 import backend as b
+import remote
 
 CONFIG = json.loads(Path(os.environ.get("MIVPN_WEB_CONFIG", "/etc/mivpn/web.json")).read_text())
 DEFAULTS_FILE = Path("/etc/mivpn/defaults.json")
@@ -179,6 +180,53 @@ async def mutate(action, **kwargs):
     ui.notify("Operación completada", type="positive")
     return True
 
+def ssh_fields(previous=None):
+    previous=previous or ("","",22,"")
+    host=ui.input("Host SSH (IP local)",value=previous[0]).classes("w-full")
+    user=ui.input("Usuario SSH",value=previous[1]).classes("w-full")
+    port=ui.number("Puerto SSH",value=previous[2],min=1,max=65535).classes("w-full")
+    found=ui.label("Consulta la huella antes de enviar credenciales.").classes("text-sm break-all")
+    pin=ui.input("Huella SHA256 verificada",value=previous[3]).classes("w-full")
+    ui.label("En el cliente: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").classes("text-xs text-grey-5 break-all")
+    password=ui.input("Contraseña SSH (vacía si ya está preparado)",password=True,password_toggle_button=True).classes("w-full")
+    sudo_password=ui.input("Contraseña sudo (si es distinta)",password=True,password_toggle_button=True).classes("w-full")
+    ui.label("La contraseña se usa una sola vez; la instalación requiere permiso sudo en Ubuntu/Debian.").classes("text-sm text-grey-5")
+    def values():
+        return (host.value.strip(),user.value.strip(),int(port.value),pin.value.strip())
+    def secrets_once():
+        a,c=password.value or "",sudo_password.value or ""
+        password.set_value("")
+        sudo_password.set_value("")
+        return a,c
+    async def probe():
+        if not guard():
+            return
+        try:
+            h,u,p,_=values()
+            result=await run.io_bound(remote.probe,h,u,p)
+            found.set_text(result)
+        except Exception:
+            ui.notify("No se pudo consultar la clave SSH del equipo",type="negative")
+    async def check():
+        if not guard():
+            return
+        try:
+            h,u,p,f=values()
+            if password.value:
+                await run.io_bound(remote.verify_password,h,u,p,f,password.value)
+            else:
+                def test():
+                    with remote.session(h,u,p,f):
+                        pass
+                await run.io_bound(test)
+            ui.notify("Identidad y autenticación SSH verificadas",type="positive")
+        except Exception as e:
+            ui.notify(str(e),type="negative")
+    with ui.row().classes("w-full"):
+        ui.button("Consultar huella",on_click=probe).props("outline")
+        ui.button("Comprobar conexión",on_click=check).props("outline")
+    return values,secrets_once
+
 def editor(row=None):
     if not guard():
         return
@@ -208,8 +256,19 @@ def editor(row=None):
             dns = ui.input("DNS (direcciones IP)", value=row.get("dns","1.1.1.1")).classes("w-full")
             keepalive = ui.number("Keepalive cliente (s)", value=row.get("keepalive",25), min=0,max=65535).classes("w-full")
             mtu = ui.number("MTU (0 = automática)", value=row.get("mtu",0), min=0,max=9000).classes("w-full")
-        ui.label("Los cambios del dispositivo requieren volver a importar el archivo .conf.").classes("text-amber-400 text-sm")
+        ui.label("Los cambios del dispositivo requieren actualizar su perfil.").classes("text-amber-400 text-sm")
+        method=None
+        if not editing:
+            method=ui.radio({"manual":"Descargar .conf / QR","ssh":"Configurar mediante SSH"},value="manual").props("inline")
+            with ui.column().classes("w-full") as remote_panel:
+                remote_values, remote_passwords=ssh_fields()
+                activate=ui.checkbox("Activar conexión (con reversión automática)",value=False)
+                boot=ui.checkbox("Conectar automáticamente al arrancar",value=False)
+                boot.bind_enabled_from(activate,"value")
+            remote_panel.bind_visibility_from(method,"value",backward=lambda v:v=="ssh")
         async def submit():
+            if not guard():
+                return
             save.disable()
             try:
                 args = dict(name=name.value,address=address.value,endpoint=endpoint.value,
@@ -217,7 +276,18 @@ def editor(row=None):
                             mtu=int(mtu.value or 0),server_keepalive=int(sk.value))
                 if editing:
                     args["key"] = row["key"]
-                if await mutate("edit" if editing else "create", **args):
+                if not editing and method.value=="ssh":
+                    dest=remote_values()
+                    password,sudo_password=remote_passwords()
+                    try:
+                        result=await run.io_bound(remote.create_and_setup,args,*dest,password,sudo_password,activate.value,activate.value and boot.value)
+                        b.event("create_ssh",result["key"],not bool(result.get("warning")))
+                        ui.notify(result.get("warning","Cliente creado y desplegado"),type="warning" if result.get("warning") else "positive",timeout=12000)
+                        dialog.close()
+                        ui.navigate.to("/clients")
+                    except Exception as e:
+                        ui.notify(str(e),type="negative")
+                elif await mutate("edit" if editing else "create", **args):
                     dialog.close()
                     ui.navigate.to("/clients")
             except (ValueError,TypeError):
@@ -318,24 +388,23 @@ def clients():
     def deploy_dialog():
         if not guard():
             return
-        r = selected()
+        r=selected()
         if not r or not r["managed"]:
             return
-        previous = b.deployed().get(r["key"])
-        with ui.dialog() as d, ui.card().classes("w-full max-w-md"):
-            ui.label("Desplegar por SSH · " + r["name"]).classes("text-xl")
-            ui.label("El destino debe estar preparado y su clave de host verificada. Se instala mivpn.conf sin activar el túnel.").classes("text-grey-5")
-            host = ui.input("Host SSH",value=previous[1] if previous else "").classes("w-full")
-            user = ui.input("Usuario SSH").classes("w-full")
-            port = ui.number("Puerto SSH",value=22,min=1,max=65535).classes("w-full")
+        with ui.dialog() as d, ui.card().classes("w-full max-w-xl"):
+            ui.label("Configurar mediante SSH · "+r["name"]).classes("text-xl")
+            ui.label("Instala WireGuard y prepara el equipo si proporcionas su contraseña. No se activa el túnel todavía.").classes("text-grey-5")
+            values,passwords=ssh_fields(remote.target(r["key"]))
             async def submit():
                 if not guard():
                     return
                 button.disable()
                 try:
-                    await run.io_bound(b.deploy,r["key"],host.value,user.value,int(port.value))
+                    dest=values()
+                    password,sudo_password=passwords()
+                    await run.io_bound(remote.setup,r["key"],*dest,password,sudo_password)
                     b.event("deploy",r["key"],True)
-                    ui.notify("Configuración instalada; túnel todavía sin activar",type="positive")
+                    ui.notify("Perfil instalado. Usa Conectar para activarlo.",type="positive")
                     d.close()
                 except Exception as e:
                     b.event("deploy",r["key"],False)
@@ -346,6 +415,55 @@ def clients():
                 ui.button("Cancelar",on_click=d.close).props("flat")
                 button=ui.button("Instalar configuración",on_click=submit)
         d.open()
+    def remote_dialog():
+        if not guard():
+            return
+        r=selected()
+        if not r or not r["managed"]:
+            return
+        dest=remote.target(r["key"])
+        if not dest:
+            deploy_dialog()
+            return
+        with ui.dialog() as d, ui.card().classes("w-full max-w-lg"):
+            ui.label("Control remoto · "+r["name"]).classes("text-xl")
+            ui.label(f"{dest[1]}@{dest[0]}:{dest[2]}").classes("text-grey-5")
+            info=ui.label("Pulsa Diagnosticar para consultar el estado real.").classes("w-full")
+            ui.label("Conectar requiere una ruta LAN directa y un handshake nuevo; si falla, el túnel se detiene automáticamente. Detén el túnel antes de actualizarlo.").classes("text-sm text-amber-400")
+            controls=[]
+            async def perform(action,**kwargs):
+                if not guard():
+                    return
+                for c in controls:
+                    c.disable()
+                info.set_text("Ejecutando operación SSH…")
+                try:
+                    result=await run.io_bound(remote.operate,r["key"],action,**kwargs)
+                    info.set_text("Túnel: "+("activo" if result["active"] else "detenido")+" · Arranque: "+("sí" if result["enabled"] else "no")+" · Handshake: "+date(result["handshake"]))
+                    b.event("remote_"+action,r["key"],True)
+                except Exception as e:
+                    info.set_text(str(e))
+                    b.event("remote_"+action,r["key"],False)
+                finally:
+                    for c in controls:
+                        c.enable()
+            async def diagnose():
+                await perform("status")
+            async def connect_remote():
+                await perform("start")
+            async def stop_remote():
+                await perform("stop")
+            async def update_remote():
+                await perform("update")
+            async def enable_boot():
+                await perform("boot",enabled=True)
+            async def disable_boot():
+                await perform("boot",enabled=False)
+            with ui.row().classes("w-full flex-wrap"):
+                for label,callback in [("Diagnosticar",diagnose),("Conectar",connect_remote),("Desconectar",stop_remote),("Actualizar configuración",update_remote),("Habilitar arranque",enable_boot),("Deshabilitar arranque",disable_boot)]:
+                    controls.append(ui.button(label,on_click=callback).props("outline"))
+            ui.button("Cerrar",on_click=d.close).props("flat")
+        d.open()
     async def download():
         await export()
     async def show_qr():
@@ -355,7 +473,8 @@ def clients():
         ui.button("Renombrar",on_click=rename).props("outline")
         ui.button("Descargar .conf",icon="download",on_click=download).props("outline")
         ui.button("QR",icon="qr_code",on_click=show_qr).props("outline")
-        ui.button("Desplegar SSH",icon="terminal",on_click=deploy_dialog).props("outline")
+        ui.button("Configurar SSH",icon="terminal",on_click=deploy_dialog).props("outline")
+        ui.button("Control remoto",icon="settings_remote",on_click=remote_dialog).props("outline")
         ui.button("Habilitar",on_click=lambda: confirm("enable")).props("outline")
         ui.button("Deshabilitar",on_click=lambda: confirm("disable")).props("outline")
         ui.button("Eliminar",on_click=lambda: confirm("remove")).props("outline color=negative")

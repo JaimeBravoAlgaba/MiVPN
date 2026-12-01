@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.2, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.3, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -110,46 +110,48 @@ El instalador no sobrescribe un túnel diferente ni activa el túnel por defecto
 En Windows/macOS importa el archivo con la aplicación oficial; Android/iOS
 pueden escanear el QR. Las configuraciones exportadas contienen claves privadas.
 
-## Desplegar desde la interfaz por SSH (Linux)
+## Configuración automática por SSH (Linux)
 
-Opcionalmente, prepara un equipo Linux de confianza. Copia el repositorio al
-equipo destino y ejecuta allí (sustituye el usuario por tu cuenta SSH):
-
-```bash
-sudo bash scripts/prepare_remote_client.sh ubuntu
-```
-
-El script instala WireGuard, el helper remoto root-only y una regla sudo limitada
-a dicho helper sin argumentos. No inicia ni modifica un túnel existente.
-
-En el NUC, crea una clave dedicada al gestor (solo la primera vez):
+En el dispositivo cliente Ubuntu/Debian solo es necesario tener SSH activo y un
+usuario autorizado a usar sudo:
 
 ```bash
-sudo install -d -o mivpn -g mivpn -m 0700 /var/lib/mivpn/web/.ssh
-sudo -u mivpn -H ssh-keygen -t ed25519 -N '' -f /var/lib/mivpn/web/.ssh/id_ed25519
-sudo -u mivpn -H ssh-copy-id -i /var/lib/mivpn/web/.ssh/id_ed25519.pub ubuntu@IP_CLIENTE
+sudo apt install -y openssh-server
+sudo systemctl enable --now ssh
+hostname -I
+whoami
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Comprueba la huella de la clave de host contra la del equipo destino antes de
-aceptarla. No desactives la verificación de claves de host. El equipo debe ser
-accesible desde el NUC sin depender del túnel que se está instalando.
+En MiVPN, Nuevo cliente → Configurar mediante SSH. Introduce la IP local,
+usuario y puerto. Consulta la huella y compárala con la que muestra el cliente;
+copia la huella SHA256 verificada en el campo correspondiente. Solo después
+introduce la contraseña SSH y, si difiere, la de sudo.
 
-En Clientes, selecciona el perfil y pulsa Desplegar SSH. La operación instala
-/etc/wireguard/mivpn.conf y devuelve éxito solo cuando el helper termina.
-Rechaza configuraciones avanzadas o cambios sobre una interfaz mivpn activa.
-La interfaz muestra la última entrega, no presume que el túnel esté activo.
+El asistente instala WireGuard, resolvconf y el helper restringido, autoriza
+una clave SSH dedicada con comando forzado (sin shell ni reenvíos), crea el
+peer y entrega el perfil. No guarda las contraseñas en disco. Si falla el
+despliegue después de crear el peer, conserva el perfil para reintentar mediante
+Configurar SSH sin crear otro cliente.
 
-Desde una consola local del cliente activa el túnel y, si funciona, habilita
-el arranque automático:
+Opcionalmente selecciona Activar conexión y arranque automático. La activación
+requiere ruta IPv4 directa de administración, programa un rollback de 90 s
+antes de arrancar y confirma mediante una nueva conexión SSH y un handshake
+WireGuard. No habilita el arranque hasta confirmar. Si no se confirma,
+el servicio nuevo se detiene. Mantén acceso local de recuperación.
 
-```bash
-sudo systemctl start wg-quick@mivpn
-sudo wg show mivpn
-sudo systemctl enable wg-quick@mivpn
-```
+Para clientes existentes, selecciona Configurar SSH. Una vez preparados, usa
+Control remoto para diagnosticar, conectar, desconectar, activar/desactivar
+arranque o actualizar el perfil. Las actualizaciones distintas requieren que
+el túnel esté detenido; el helper no sobrescribe perfiles de otra identidad.
+La desconexión no deshabilita el arranque automático.
 
-No actives un túnel completo desde una sesión SSH que dependa de la ruta que
-puede cambiar. Los clientes no Linux usan importación manual o QR.
+Se necesita que el NUC pueda acceder al SSH del dispositivo. Esta versión
+soporta servidores SSH con clave de host Ed25519 y autenticación inicial
+por contraseña; no modifica sshd ni abre el puerto 22 en el router.
+No soporta MFA SSH ni sudo que requiera un terminal o autenticación adicional.
+No se recomienda la activación remota a través de una conexión que dependa
+de la VPN. Las claves de gestión se guardan bajo el usuario de servicio mivpn.
 
 ## Actualizar
 
@@ -177,10 +179,10 @@ WireGuard sigue funcionando independientemente.
 - Deshabilitar conserva las claves y reserva la IP; eliminar revoca el peer y
   borra el registro activo, pero backups y originales importados pueden conservar
   copias privadas. Los backups deben protegerse.
-- Los perfiles pueden instalarse en un cliente Linux preparado mediante SSH,
-  con el túnel detenido. La activación, la actualización de túneles activos,
-  TLS directo, gestión avanzada y recuperación automática tras un corte de
-  energía durante una transacción quedan pendientes.
+- El asistente SSH permite preparación, entrega, control y diagnóstico de clientes
+  Ubuntu/Debian. La actualización de túneles activos, TLS directo, gestión
+  avanzada y recuperación automática tras un corte de energía quedan pendientes.
+  La protección de activación depende de systemd y no reemplaza el acceso local.
 - El bloqueo coordina MiVPN, no procesos externos. No edites wg0.conf ni ejecutes
   wg set simultáneamente. Valida en un entorno de prueba antes del uso real.
 

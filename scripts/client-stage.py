@@ -148,8 +148,6 @@ def control(req):
     if action=="start":
         if active():
             raise ValueError("El túnel ya está activo")
-        if enabled():
-            raise ValueError("Deshabilita primero el arranque automático")
         if run("/usr/bin/systemctl","is-active","--quiet",TIMER,check=False).returncode==0:
             raise ValueError("Hay otra activación pendiente")
         token=req["token"]
