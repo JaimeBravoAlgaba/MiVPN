@@ -666,6 +666,7 @@ def diagnostics():
              pagination=15).classes("w-full")
     ui.button("Actualizar",on_click=lambda: ui.navigate.to("/diagnostics"))
 
-tls = {"ssl_certfile":"/etc/mivpn/web.crt","ssl_keyfile":"/etc/mivpn/web.key"} if ACCESS else {}
+tls = {"ssl_certfile":os.environ.get("MIVPN_TLS_CERT","/etc/mivpn/web.crt"),
+       "ssl_keyfile":os.environ.get("MIVPN_TLS_KEY","/etc/mivpn/web.key")} if ACCESS else {}
 ui.run(host="0.0.0.0" if ACCESS else "127.0.0.1",port=8081,storage_secret=CONFIG["secret"],title="MiVPN",
        show=False,reload=False,fastapi_docs=False,proxy_headers=False,**tls)

@@ -37,7 +37,17 @@ def discover():
     if uplink in ("lo","wg0"):
         raise ValueError("No se encontró la interfaz LAN")
     lan=addresses(uplink)[0]
-    vpn=addresses("wg0")[0]
+    private_lans=tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+    if not any(lan.network.subnet_of(n) for n in private_lans):
+        raise ValueError("La interfaz LAN debe utilizar una subred privada RFC1918")
+    try:
+        vpn=addresses("wg0")[0]
+    except (subprocess.CalledProcessError,IndexError):
+        # The LAN panel must still start if WireGuard is stopped.
+        text=Path("/etc/wireguard/wg0.conf").read_text()
+        matches=re.findall(r"(?mi)^\s*Address\s*=\s*([^#\n]+)",text)
+        vpn=next(ipaddress.IPv4Interface(value.strip()) for entry in matches
+                 for value in entry.split(",") if ":" not in value)
     if lan.network.overlaps(vpn.network):
         raise ValueError("La LAN y la VPN se solapan")
     return {"lan":str(lan),"lan_interface":uplink,"vpn":str(vpn),
@@ -113,5 +123,5 @@ def main():
 if __name__=="__main__":
     try:
         main()
-    except (ValueError,KeyError,IndexError,OSError,subprocess.SubprocessError):
+    except (ValueError,KeyError,IndexError,StopIteration,OSError,subprocess.SubprocessError):
         raise SystemExit("No se pudo preparar el acceso HTTPS privado. Revisar interfaces y firewall.")

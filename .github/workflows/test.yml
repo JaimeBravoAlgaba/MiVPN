@@ -18,10 +18,24 @@ jobs:
           python -c 'import json; open("/tmp/mivpn-web.json","w").write(json.dumps({"secret":"test-only-secret","salt":"00"*16,"hash":"00"*64}))'
           MIVPN_WEB_CONFIG=/tmp/mivpn-web.json MIVPN_DB_PATH=/tmp/mivpn-monitor.db python app.py > /tmp/mivpn-web.log 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/mivpn-web.log' EXIT
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat /tmp/mivpn-web.log' EXIT
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8081/login > /tmp/mivpn-login.html; then
               grep -q MiVPN /tmp/mivpn-login.html && exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private HTTPS startup smoke test
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=MiVPN test' -addext 'subjectAltName=IP:127.0.0.1' -keyout /tmp/mivpn-test.key -out /tmp/mivpn-test.crt
+          printf '%s\n' '{"networks":["192.168.1.0/24","10.0.0.0/24"]}' > /tmp/mivpn-access.json
+          MIVPN_WEB_CONFIG=/tmp/mivpn-web.json MIVPN_DB_PATH=/tmp/mivpn-monitor-tls.db MIVPN_ACCESS_CONFIG=/tmp/mivpn-access.json MIVPN_TLS_CERT=/tmp/mivpn-test.crt MIVPN_TLS_KEY=/tmp/mivpn-test.key python app.py > /tmp/mivpn-tls.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat /tmp/mivpn-tls.log' EXIT
+          for i in $(seq 1 30); do
+            if curl --cacert /tmp/mivpn-test.crt -fsS https://127.0.0.1:8081/login > /tmp/mivpn-tls.html; then
+              grep -q MiVPN /tmp/mivpn-tls.html && exit 0
             fi
             sleep 1
           done
