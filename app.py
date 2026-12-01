@@ -404,7 +404,7 @@ def clients():
                     ui.label("QR WireGuard · "+r["name"]).classes("text-xl font-bold")
                     ui.label("Escanea desde la aplicación WireGuard.").classes("text-sm")
                     ui.label("Contiene la clave privada. No compartir.").classes("text-amber-400")
-                    ui.image(source).props("fit=contain").classes("w-full max-w-[480px] bg-white").style("image-rendering: pixelated").mark("wireguard-qr")
+                    ui.image(source).props("fit=contain").classes("w-full max-w-[480px] bg-white mivpn-wireguard-qr").style("image-rendering: pixelated")
                     ui.button("Cerrar",on_click=d.close)
                 d.open()
         except Exception as e:

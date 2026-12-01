@@ -40,6 +40,11 @@ b.monitor.loop=monitor_loop
 b.deployed=lambda:{KEY:("same",DEST[0],0)}
 b.rpc=rpc
 remote.poll_status=poll
+async def no_ping():
+    # Keep browser regression independent of the host's network.
+    while True:
+        await asyncio.sleep(10)
+b.reachability.loop=no_ping
 remote.targets=lambda:{KEY:DEST}
 remote.target=lambda key:DEST if key==KEY else None
 remote.operate=operate

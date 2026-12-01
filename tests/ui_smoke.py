@@ -36,8 +36,9 @@ with sync_playwright() as pw:
     expected=downloaded.value.path().read_bytes()
     page.get_by_role("button",name="Mostrar QR",exact=True).click()
     expect(page.get_by_text("Contiene la clave privada. No compartir.",exact=True)).to_be_visible()
-    image=page.locator(".nicegui-mark-wireguard-qr")
+    image=page.locator(".mivpn-wireguard-qr")
     expect(image).to_be_visible()
+    page.wait_for_function("() => Array.from(document.querySelectorAll('.mivpn-wireguard-qr img')).some(i => i.complete && i.naturalWidth > 0)")
     # Read the actual rendered QR, not the source text or merely its title.
     decoded=zxingcpp.read_barcode(Image.open(io.BytesIO(image.screenshot())))
     assert decoded is not None, "QR not readable"
