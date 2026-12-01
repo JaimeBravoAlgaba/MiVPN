@@ -1,0 +1,2 @@
+nicegui>=2.24,<3
+qrcode[pil]>=7.4,<9
