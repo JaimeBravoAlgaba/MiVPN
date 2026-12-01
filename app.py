@@ -336,6 +336,9 @@ def clients():
         <div class="row items-center no-wrap q-gutter-sm">
           <q-icon name="circle" size="10px" :color="props.row.state_color" />
           <span>{{ props.row.state }}</span>
+          <q-icon v-if="props.row.ssh_via" name="terminal" color="grey-5" size="14px">
+            <q-tooltip>Control SSH por {{ props.row.ssh_via }}</q-tooltip>
+          </q-icon>
         </div>
       </q-td>
     """)
@@ -469,7 +472,7 @@ def clients():
             ui.label("Control remoto · "+r["name"]).classes("text-xl")
             ui.label(f"{dest[1]}@{dest[0]}:{dest[2]}").classes("text-grey-5")
             info=ui.label("Pulsa Diagnosticar para consultar el estado real.").classes("w-full")
-            ui.label("Conectar requiere una ruta LAN directa y un handshake nuevo; si falla, el túnel se detiene automáticamente. Detén el túnel antes de actualizarlo.").classes("text-sm text-amber-400")
+            ui.label("Conectar requiere LAN directa y un handshake nuevo. Diagnóstico usa LAN o VPN; desconectar por VPN corta el acceso remoto. Detén el túnel antes de actualizarlo.").classes("text-sm text-amber-400")
             controls=[]
             async def perform(action,**kwargs):
                 if not guard() or key in remote.BUSY:
@@ -481,7 +484,10 @@ def clients():
                 try:
                     result=await run.io_bound(remote.operate,r["key"],action,**kwargs)
                     remote.remember(key,result)
-                    info.set_text("Túnel: "+("activo" if result["active"] else "detenido")+" · Arranque: "+("sí" if result["enabled"] else "no")+" · Handshake: "+date(result["handshake"]))
+                    if result.get("pending"):
+                        info.set_text("Desconexión programada por VPN. Si no queda acceso LAN, no se podrá confirmar el resultado por SSH.")
+                    else:
+                        info.set_text("Túnel: "+("activo" if result["active"] else "detenido")+" · Arranque: "+("sí" if result["enabled"] else "no")+" · Handshake: "+date(result["handshake"])+" · SSH: "+result.get("via","LAN")+" ("+result.get("ssh_host",dest[0])+")")
                     b.event("remote_"+action,r["key"],True)
                 except Exception as e:
                     remote.remember(key,None)
@@ -577,7 +583,10 @@ def clients():
             remote.remember(key,result)
             if action!="status":
                 b.event("remote_"+action,key,True)
-            ui.notify("Túnel activo" if result["active"] else "Túnel detenido",type="positive")
+            if result.get("pending"):
+                ui.notify("Desconexión programada por VPN; pendiente de verificar",type="warning")
+            else:
+                ui.notify(("Túnel activo" if result["active"] else "Túnel detenido")+" · SSH "+result.get("via","LAN"),type="positive")
         except Exception as exc:
             remote.remember(key,None)
             b.event("remote_"+action,key,False)
@@ -599,7 +608,8 @@ def clients():
             state=client_state(r,destinations)
             rows.append(dict(key=key,name=r["name"],address=r.get("address",r["server_allowed"]),
                              handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
-                             remote=is_remote,managed=r["managed"],**state))
+                             remote=is_remote,managed=r["managed"],
+                             ssh_via=(remote.cached(key) or {}).get("via",""),**state))
         table.rows=rows
         table.update()
     update()

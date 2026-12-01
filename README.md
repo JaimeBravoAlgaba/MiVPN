@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.5, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.6, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -229,3 +229,7 @@ bash -n scripts/install.sh scripts/install_client.sh
 ```
 
 CI ejecuta pruebas unitarias, no modifica interfaces de red reales.
+
+## Administración SSH por LAN o VPN
+
+El gestor comprueba el SSH por la IP VPN propia del peer (/32) y por la IP LAN registrada, usando la misma huella SSH verificada. El diagnóstico indica la vía utilizada. El sondeo prefiere VPN cuando hay actividad reciente y LAN en otro caso. La activación y su confirmación siguen requiriendo LAN independiente. Para desconectar y configurar el arranque se prefiere LAN; si solo hay VPN, se requiere el helper actualizado: Configurar SSH con contraseña inicial vuelve a instalar el helper sin regenerar las claves ni cambiar el perfil. La desconexión por VPN se programa en systemd y no se marca confirmada si se pierde el único canal SSH. El cliente debe permitir SSH entrante en su interfaz mivpn; si usa UFW, autoriza únicamente el origen VPN del servidor (10.0.0.1) al puerto SSH. No abras SSH en el router.

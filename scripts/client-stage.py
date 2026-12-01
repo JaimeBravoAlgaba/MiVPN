@@ -126,6 +126,14 @@ def direct_route(manager):
     if route.get("gateway") or route.get("dev") in (None,"lo","mivpn","wg0") or route.get("type")=="local":
         raise ValueError("La administración debe realizarse por una red local directa")
 
+def vpn_route(manager):
+    address=ipaddress.IPv4Address(manager)
+    route=json.loads(run("/usr/sbin/ip","-j","-4","route","get",str(address)).stdout)[0]
+    if route.get("dev")!="mivpn" or route.get("gateway") or route.get("type")=="local":
+        raise ValueError("La administración debe llegar por el túnel MiVPN")
+    if not active():
+        raise ValueError("Túnel no activo")
+
 def handshake():
     if not active():
         return 0
@@ -144,7 +152,15 @@ def control(req):
     require_identity(expected)
     if action=="status":
         return status()
-    direct_route(req["manager"])
+    if action in ("stop_deferred","boot_vpn"):
+        vpn_route(req["manager"])
+    else:
+        direct_route(req["manager"])
+    if action=="stop_deferred":
+        # A transient systemd timer survives the SSH connection being closed.
+        run("/usr/bin/systemd-run","--unit=mivpn-remote-stop","--on-active=3s",
+            "/usr/bin/systemctl","stop",UNIT)
+        return dict(status(),pending=True)
     if action=="start":
         if active():
             raise ValueError("El túnel ya está activo")
@@ -172,7 +188,7 @@ def control(req):
     if action=="stop":
         run("/usr/bin/systemctl","stop",UNIT)
         return status()
-    if action=="boot":
+    if action in ("boot","boot_vpn"):
         if req.get("enabled") is True:
             if not active() or not handshake() or time.time()-handshake()>180:
                 raise ValueError("Verifica el túnel antes de habilitar el arranque")

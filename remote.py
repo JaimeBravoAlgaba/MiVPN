@@ -181,6 +181,39 @@ def call(host,user,port,pin,action,key,**kwargs):
         raise RuntimeError(result.get("error","Operación rechazada por el cliente"))
     return result
 
+def vpn_destination(key,dest):
+    """Use only the registered peer's own IPv4 /32, never arbitrary routed LANs."""
+    row=next((r for r in b.monitor.snapshot.get("clients",[]) if r["key"]==key),None)
+    if not row or not row.get("enabled") or not row.get("managed"):
+        return None
+    try:
+        addr=ipaddress.IPv4Address(row["address"])
+        routes=[ipaddress.ip_network(x.strip(),strict=True) for x in row["server_allowed"].split(",")]
+        if routes!=[ipaddress.IPv4Network(str(addr)+"/32")]:
+            return None
+        return (str(addr),*dest[1:])
+    except (ValueError,KeyError,TypeError):
+        return None
+
+def status_routes(key,dest,prefer_vpn=True):
+    vpn=vpn_destination(key,dest)
+    routes=[("LAN",dest)]
+    if vpn and vpn!=dest:
+        routes.insert(0,("VPN",vpn)) if prefer_vpn else routes.append(("VPN",vpn))
+    return routes
+
+def reachable(key,dest,prefer_vpn=True):
+    # Both addresses use the same enrolled host fingerprint and restricted key.
+    # Only read-only status requests may be retried automatically.
+    failures=[]
+    for via,address in status_routes(key,dest,prefer_vpn):
+        try:
+            result=call(*address,"status",key)
+            return address,dict(result,via=via,ssh_host=address[0])
+        except Exception as exc:
+            failures.append(via+": "+str(exc))
+    raise RuntimeError("SSH no disponible ("+"; ".join(failures)+")")
+
 def stage(key,host,user,port,pin):
     config=b.rpc("export",key=key)["config"]
     result=call(host,user,port,pin,"stage",key,config=config)
@@ -227,12 +260,31 @@ def operate(key,action,**kwargs):
             raise RuntimeError("Configura antes el acceso SSH de este cliente")
         if action=="update":
             return stage(key,*dest)
+        if action=="status":
+            return reachable(key,dest)[1]
+        if action in ("stop","boot"):
+            # Prefer the independent LAN for changes; VPN is a fallback.
+            address,current=reachable(key,dest,prefer_vpn=False)
+            via=current["via"]
+            if action=="stop" and not current["active"]:
+                return current
+            if action=="stop" and via=="VPN":
+                # Acknowledge the queued stop before cutting the transport.
+                # Never report a stopped interface without a separate verification.
+                result=call(*address,"stop_deferred",key)
+                return dict(result,via=via,ssh_host=address[0])
+            command="boot_vpn" if action=="boot" and via=="VPN" else action
+            return dict(call(*address,command,key,**kwargs),via=via,ssh_host=address[0])
         if action!="start":
-            return call(*dest,action,key,**kwargs)
+            raise RuntimeError("Operación desconocida")
         token=secrets.token_hex(16)
-        current=call(*dest,"status",key)
+        # Activation and confirmation must use the original independent LAN path.
+        current=reachable(key,dest)[1]
         if current["active"]:
             return current
+        current=call(*dest,"status",key)
+        if current["active"]:
+            return dict(current,via="LAN",ssh_host=dest[0])
         # The device schedules a rollback before it changes routing. Confirm only
         # via a fresh SSH connection, after a new WireGuard handshake.
         try:
@@ -244,7 +296,7 @@ def operate(key,action,**kwargs):
             try:
                 current=call(*dest,"status",key)
                 if current["active"] and current["handshake"]:
-                    return call(*dest,"confirm",key,token=token)
+                    return dict(call(*dest,"confirm",key,token=token),via="LAN",ssh_host=dest[0])
             except Exception:
                 pass
             time.sleep(2)
@@ -267,7 +319,7 @@ def cached(key):
     return item[1]
 
 def remember(key, result):
-    STATUS[key]=(time.monotonic(),result)
+    STATUS[key]=(time.monotonic(),None if result and result.get("pending") else result)
 
 async def poll_status():
     sem=asyncio.Semaphore(4)
@@ -279,7 +331,11 @@ async def poll_status():
                 return
             started=time.monotonic()
             try:
-                result=await asyncio.to_thread(call,*dest,"status",key)
+                # Prefer VPN when there is fresh activity, LAN otherwise.
+                row=next((r for r in b.monitor.snapshot.get("clients",[]) if r["key"]==key),{})
+                age=b.monitor.rx_age(key)
+                fresh=(age is not None and age<=RX_TIMEOUT) or bool(row.get("handshake") and 0<=time.time()-row["handshake"]<=RX_TIMEOUT)
+                _,result=await asyncio.to_thread(reachable,key,dest,fresh)
             except Exception:
                 result=None
             if key not in BUSY and STATUS.get(key,(0,None))[0]<=started:
