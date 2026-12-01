@@ -98,18 +98,25 @@ def layout(title):
         return False
     ui.dark_mode().enable()
     ui.colors(primary="#5684e8")
-    with ui.header().classes("items-center justify-between bg-slate-900"):
-        ui.label("MiVPN / " + title).classes("text-xl font-semibold")
+    with ui.header().classes("items-center justify-between bg-slate-900 gap-2 flex-nowrap"):
+        with ui.row().classes("items-center gap-2 flex-nowrap min-w-0"):
+            ui.button(icon="menu", on_click=lambda: drawer.toggle()).props(
+                'flat round aria-label="Menú de navegación"').classes("shrink-0")
+            ui.label("MiVPN / " + title).classes("text-base sm:text-xl font-semibold truncate")
         def logout():
             app.storage.user.clear()
             ui.navigate.to("/login")
-        ui.button("Salir", icon="logout", on_click=logout).props("flat")
-    with ui.left_drawer().classes("bg-slate-900 p-3"):
+        ui.button("Salir", icon="logout", on_click=logout).props("flat no-wrap").classes("shrink-0")
+    with ui.left_drawer().classes("bg-slate-900 p-3") as drawer:
         ui.label("WIREGUARD MANAGER").classes("text-xs text-grey-5 tracking-widest q-pa-sm")
+        def navigate(path):
+            def click():
+                ui.navigate.to(path)
+            return click
         for text, path, icon in [("Dashboard","/","dashboard"),("Clientes","/clients","devices"),
                                   ("Tráfico","/traffic","show_chart"),("Servidor","/server","dns"),
                                   ("Diagnóstico","/diagnostics","health_and_safety")]:
-            ui.button(text, icon=icon, on_click=lambda p=path: ui.navigate.to(p)).props("flat align=left").classes("w-full")
+            ui.button(text, icon=icon, on_click=navigate(path)).props("flat align=left").classes("w-full")
     ui.label(title).classes("text-2xl font-bold")
     return True
 
