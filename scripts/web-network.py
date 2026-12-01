@@ -93,6 +93,11 @@ def rules(config):
     entries=[x for x in first if x.startswith("-A INPUT ")]
     if not entries or entries[0]!=expected:
         run("iptables","-w","5","-I","INPUT","1",*jump)
+        entries=[x for x in run("iptables","-w","5","-S","INPUT").stdout.splitlines() if x.startswith("-A INPUT ")]
+    # Only delete extra copies of our own exact jump, from bottom to top.
+    for index in range(len(entries),1,-1):
+        if entries[index-1]==expected:
+            run("iptables","-w","5","-D","INPUT",str(index))
 
 def main():
     if os.geteuid()!=0 or len(sys.argv)!=1:

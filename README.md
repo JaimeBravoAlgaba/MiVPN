@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.3, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.4, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -46,15 +46,43 @@ sudo wg show
 python3 scripts/mivpn list
 ```
 
-Desde tu ordenador, abre un túnel SSH (sustituye NUC6CAY por su IP si es necesario):
+## Acceder al panel
+
+El instalador imprime las dos direcciones HTTPS del NUC:
+
+- LAN: `https://IP_LOCAL_NUC:8081`
+- VPN: `https://10.0.0.1:8081`
+
+No necesitas túnel SSH. MiVPN crea un certificado autofirmado con ambas IP,
+persistente entre reinicios mientras las direcciones no cambien. Antes de
+confiar en él, verifica su huella SHA256 en el NUC:
 
 ```bash
-ssh -N -L 8081:127.0.0.1:8081 server@NUC6CAY
+sudo openssl x509 -in /etc/mivpn/web.crt -noout -fingerprint -sha256
 ```
 
-Abre http://127.0.0.1:8081 en el navegador. El transporte entre ordenador y NUC
-está cifrado por SSH. La web escucha exclusivamente en loopback. No abras el
-puerto 8081 en el router. File Browser conserva el puerto 8080. Acceso directo LAN/VPN con HTTPS queda pendiente.
+Compara con la huella que muestra el navegador; si coincide, puedes confiar en
+ese certificado local. No aceptes certificados distintos sin comprobarlos.
+Si quieres utilizar el túnel SSH anterior, usa ahora https://localhost:8081.
+
+El servicio escucha por IPv4. Una cadena dedicada de iptables admite TCP 8081
+solo por loopback, desde la subred LAN detectada por su interfaz física y
+desde wg0 con origen de la subred VPN. La aplicación comprueba además la IP de
+origen y no confía en cabeceras de proxy. No redirijas TCP 8081 en el router.
+File Browser mantiene TCP 8080 y sus reglas. Si cambias la IP o la interfaz
+LAN, reinicia MiVPN para actualizar las direcciones y el certificado.
+Si recargas el firewall, reinicia MiVPN para reinstalar su cadena de acceso.
+
+## Página Clientes
+
+Cada fila incluye un indicador de actividad, una acción Conectar/Desconectar
+si se ha verificado el estado por SSH, y un único botón de configuración.
+El menú de configuración conserva edición, exportación, QR, preparación SSH,
+diagnóstico, arranque automático, revocación y eliminación.
+Verde significa handshake reciente, no una sesión permanente. Si SSH no
+responde se muestra un estado no verificado; no se presupone que esté detenido.
+Los clientes manuales conservan la opción de configurar SSH y sus indicadores
+de handshake. No pueden ser conectados o desconectados remotamente sin SSH.
 
 ## Funciones
 
@@ -180,7 +208,7 @@ WireGuard sigue funcionando independientemente.
   borra el registro activo, pero backups y originales importados pueden conservar
   copias privadas. Los backups deben protegerse.
 - El asistente SSH permite preparación, entrega, control y diagnóstico de clientes
-  Ubuntu/Debian. La actualización de túneles activos, TLS directo, gestión
+  Ubuntu/Debian. La actualización de túneles activos, gestión
   avanzada y recuperación automática tras un corte de energía quedan pendientes.
   La protección de activación depende de systemd y no reemplaza el acceso local.
 - El bloqueo coordina MiVPN, no procesos externos. No edites wg0.conf ni ejecutes

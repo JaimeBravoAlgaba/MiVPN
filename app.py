@@ -321,29 +321,58 @@ def clients():
         return
     with ui.row().classes("w-full items-center"):
         ui.button("Nuevo cliente", icon="add", on_click=lambda: editor())
-        ui.button("Actualizar", icon="refresh", on_click=lambda: ui.navigate.to("/clients")).props("outline")
+        ui.space()
+        ui.label("Actualización automática").classes("text-xs text-grey-5")
     warning = ui.label().classes("text-amber-400")
     cols = [{"name":k,"label":v,"field":k,"align":"left","sortable":True} for k,v in
             [("name","Nombre"),("address","IP / rutas"),("state","Estado"),("handshake_text","Último handshake"),
-             ("received","Recibido"),("sent","Enviado"),("config_state","Configuración")]]
+             ("received","Recibido"),("sent","Enviado"),("action","")]]
+    cols[-1]["sortable"]=False
     search = ui.input("Buscar cliente").classes("w-full")
-    table = ui.table(columns=cols, rows=[], row_key="key", selection="single", pagination=15).classes("w-full")
+    table = ui.table(columns=cols, rows=[], row_key="key", pagination=15).classes("w-full")
+    table.add_slot("body-cell-state", """
+      <q-td :props="props">
+        <div class="row items-center no-wrap q-gutter-sm">
+          <q-icon name="circle" size="10px" :color="props.row.state_color" />
+          <span>{{ props.row.state }}</span>
+        </div>
+      </q-td>
+    """)
+    table.add_slot("body-cell-action", """
+      <q-td :props="props">
+        <div class="row items-center no-wrap justify-end q-gutter-sm">
+          <q-btn v-if="props.row.action" dense no-caps outline
+            :color="props.row.action === 'start' ? 'positive' : 'primary'"
+            :label="props.row.action === 'start' ? 'Conectar' : 'Desconectar'"
+            :loading="props.row.busy" :disable="props.row.busy"
+            @click.stop="$parent.$emit('client_action', {key: props.row.key, action: props.row.action})" />
+          <q-btn v-else-if="props.row.busy" dense flat loading disable />
+          <q-btn v-else-if="props.row.remote" dense flat no-caps label="Comprobar"
+            @click.stop="$parent.$emit('client_action', {key: props.row.key, action: 'status'})" />
+          <q-btn v-else-if="props.row.managed" dense outline no-caps label="Configurar SSH"
+            @click.stop="$parent.$emit('client_action', {key: props.row.key, action: 'deploy'})" />
+          <q-btn v-if="props.row.managed" dense flat round icon="settings" aria-label="Configuración"
+            @click.stop="$parent.$emit('client_action', {key: props.row.key, action: 'settings'})">
+            <q-tooltip>Configuración</q-tooltip>
+          </q-btn>
+        </div>
+      </q-td>
+    """)
     table.bind_filter_from(search,"value")
-    def selected():
-        if not table.selected:
-            ui.notify("Selecciona un cliente")
+    def selected(key):
+        return next((r for r in b.monitor.snapshot.get("clients",[]) if r["key"]==key),None)
+    def edit(key):
+        if not guard():
             return
-        return next((r for r in b.monitor.snapshot.get("clients",[]) if r["key"]==table.selected[0]["key"]),None)
-    def edit():
-        r = selected()
+        r = selected(key)
         if r and r.get("editable"):
             editor(r)
         elif r:
             ui.notify("Cliente no gestionado o configuración avanzada; se conserva sin editar",type="warning")
-    async def export(qr=False):
+    async def export(key,qr=False):
         if not guard():
             return
-        r = selected()
+        r = selected(key)
         if not r or not r["managed"]:
             return
         try:
@@ -362,14 +391,14 @@ def clients():
             d.open()
         except Exception as e:
             ui.notify(str(e),type="negative")
-    def confirm(action):
+    def confirm(key,action):
         if not guard():
             return
-        r = selected()
+        r = selected(key)
         if not r or not r["managed"]:
             return
         with ui.dialog() as d, ui.card():
-            ui.label(action + ": " + r["name"]).classes("text-lg")
+            ui.label({"enable":"Habilitar acceso","disable":"Revocar temporalmente","remove":"Eliminar cliente"}[action] + ": " + r["name"]).classes("text-lg")
             ui.label("La operación modifica el acceso VPN. Verifica que no dependes de este túnel.")
             async def yes():
                 button.disable()
@@ -382,8 +411,8 @@ def clients():
                 ui.button("Cancelar",on_click=d.close).props("flat")
                 button=ui.button("Confirmar",on_click=yes).props("color=negative" if action=="remove" else "")
         d.open()
-    def rename():
-        r=selected()
+    def rename(key):
+        r=selected(key)
         if not r or not r["managed"] or not guard():
             return
         with ui.dialog() as d,ui.card():
@@ -394,10 +423,10 @@ def clients():
                     ui.navigate.to("/clients")
             ui.button("Guardar",on_click=save)
         d.open()
-    def deploy_dialog():
+    def deploy_dialog(key):
         if not guard():
             return
-        r=selected()
+        r=selected(key)
         if not r or not r["managed"]:
             return
         with ui.dialog() as d, ui.card().classes("w-full max-w-xl"):
@@ -411,7 +440,8 @@ def clients():
                 try:
                     dest=values()
                     password,sudo_password=passwords()
-                    await run.io_bound(remote.setup,r["key"],*dest,password,sudo_password)
+                    result=await run.io_bound(remote.setup,r["key"],*dest,password,sudo_password)
+                    remote.remember(key,result)
                     b.event("deploy",r["key"],True)
                     ui.notify("Perfil instalado. Usa Conectar para activarlo.",type="positive")
                     d.close()
@@ -424,15 +454,15 @@ def clients():
                 ui.button("Cancelar",on_click=d.close).props("flat")
                 button=ui.button("Instalar configuración",on_click=submit)
         d.open()
-    def remote_dialog():
+    def remote_dialog(key):
         if not guard():
             return
-        r=selected()
+        r=selected(key)
         if not r or not r["managed"]:
             return
         dest=remote.target(r["key"])
         if not dest:
-            deploy_dialog()
+            deploy_dialog(key)
             return
         with ui.dialog() as d, ui.card().classes("w-full max-w-lg"):
             ui.label("Control remoto · "+r["name"]).classes("text-xl")
@@ -441,19 +471,23 @@ def clients():
             ui.label("Conectar requiere una ruta LAN directa y un handshake nuevo; si falla, el túnel se detiene automáticamente. Detén el túnel antes de actualizarlo.").classes("text-sm text-amber-400")
             controls=[]
             async def perform(action,**kwargs):
-                if not guard():
+                if not guard() or key in remote.BUSY:
                     return
+                remote.BUSY.add(key)
                 for c in controls:
                     c.disable()
                 info.set_text("Ejecutando operación SSH…")
                 try:
                     result=await run.io_bound(remote.operate,r["key"],action,**kwargs)
+                    remote.remember(key,result)
                     info.set_text("Túnel: "+("activo" if result["active"] else "detenido")+" · Arranque: "+("sí" if result["enabled"] else "no")+" · Handshake: "+date(result["handshake"]))
                     b.event("remote_"+action,r["key"],True)
                 except Exception as e:
+                    remote.remember(key,None)
                     info.set_text(str(e))
                     b.event("remote_"+action,r["key"],False)
                 finally:
+                    remote.BUSY.discard(key)
                     for c in controls:
                         c.enable()
             async def diagnose():
@@ -473,37 +507,99 @@ def clients():
                     controls.append(ui.button(label,on_click=callback).props("outline"))
             ui.button("Cerrar",on_click=d.close).props("flat")
         d.open()
-    async def download():
-        await export()
-    async def show_qr():
-        await export(True)
-    with ui.row().classes("w-full flex-wrap"):
-        ui.button("Editar",icon="edit",on_click=edit).props("outline")
-        ui.button("Renombrar",on_click=rename).props("outline")
-        ui.button("Descargar .conf",icon="download",on_click=download).props("outline")
-        ui.button("QR",icon="qr_code",on_click=show_qr).props("outline")
-        ui.button("Configurar SSH",icon="terminal",on_click=deploy_dialog).props("outline")
-        ui.button("Control remoto",icon="settings_remote",on_click=remote_dialog).props("outline")
-        ui.button("Habilitar",on_click=lambda: confirm("enable")).props("outline")
-        ui.button("Deshabilitar",on_click=lambda: confirm("disable")).props("outline")
-        ui.button("Eliminar",on_click=lambda: confirm("remove")).props("outline color=negative")
+    def settings(key):
+        if not guard():
+            return
+        r=selected(key)
+        if not r or not r["managed"]:
+            return
+        with ui.dialog() as d, ui.card().classes("w-full max-w-md gap-2"):
+            ui.label(r["name"]).classes("text-xl font-bold")
+            ui.label(r.get("address",r["server_allowed"])).classes("text-grey-5")
+            delivery=b.deployed().get(key)
+            ui.label("Perfil pendiente de actualizar" if delivery and delivery[0]!=r.get("config_hash")
+                     else "Perfil entregado por SSH" if delivery else "Perfil local / sin verificar").classes("text-sm")
+            def launch(fn):
+                d.close()
+                fn()
+            async def export_profile(qr=False):
+                d.close()
+                await export(key,qr)
+            async def download_profile():
+                await export_profile()
+            async def qr_profile():
+                await export_profile(True)
+            for label,icon,fn in [("Editar perfil","edit",lambda:edit(key)),
+                                  ("Cambiar nombre","drive_file_rename_outline",lambda:rename(key)),
+                                  ("Configurar SSH","terminal",lambda:deploy_dialog(key)),
+                                  ("Control y diagnóstico remoto","settings_remote",lambda:remote_dialog(key))]:
+                ui.button(label,icon=icon,on_click=lambda fn=fn:launch(fn)).props("flat no-caps align=left").classes("w-full")
+            ui.button("Descargar configuración",icon="download",on_click=download_profile).props("flat no-caps align=left").classes("w-full")
+            ui.button("Mostrar QR",icon="qr_code",on_click=qr_profile).props("flat no-caps align=left").classes("w-full")
+            ui.separator()
+            action="disable" if r["enabled"] else "enable"
+            ui.button("Revocar acceso VPN" if r["enabled"] else "Habilitar acceso VPN",icon="vpn_key",
+                      on_click=lambda:launch(lambda:confirm(key,action))).props("flat no-caps align=left").classes("w-full")
+            ui.button("Eliminar cliente",icon="delete",on_click=lambda:launch(lambda:confirm(key,"remove"))).props("flat no-caps align=left color=negative").classes("w-full")
+            ui.button("Cerrar",on_click=d.close).props("flat no-caps").classes("self-end")
+        d.open()
+    async def action_event(e):
+        if not guard() or not isinstance(e.args,dict):
+            return
+        key,action=e.args.get("key"),e.args.get("action")
+        r=selected(key)
+        if not r or not r["managed"]:
+            return
+        if action=="settings":
+            settings(key)
+            return
+        if action=="deploy":
+            deploy_dialog(key)
+            return
+        if action not in ("start","stop","status") or key in remote.BUSY or not remote.target(key):
+            return
+        if action=="start" and not r["enabled"]:
+            ui.notify("Habilita primero el acceso VPN",type="warning")
+            return
+        remote.BUSY.add(key)
+        update()
+        try:
+            if action!="status":
+                # Never toggle blindly from an outdated cached state.
+                actual=await run.io_bound(remote.operate,key,"status")
+                if actual["active"]==(action=="start"):
+                    result=actual
+                else:
+                    result=await run.io_bound(remote.operate,key,action)
+            else:
+                result=await run.io_bound(remote.operate,key,"status")
+            remote.remember(key,result)
+            if action!="status":
+                b.event("remote_"+action,key,True)
+            ui.notify("Túnel activo" if result["active"] else "Túnel detenido",type="positive")
+        except Exception as exc:
+            remote.remember(key,None)
+            b.event("remote_"+action,key,False)
+            ui.notify(str(exc),type="negative",timeout=8000)
+        finally:
+            remote.BUSY.discard(key)
+            update()
+    table.on("client_action",action_event)
     def update():
         if not authenticated():
             return
         s=b.monitor.snapshot
-        warning.set_text(s.get("error","") or ("Configuración desincronizada: operaciones de red bloqueadas." if s.get("drift") else "Los peers no importados se muestran en solo lectura."))
-        deliveries=b.deployed()
-        def config_state(r):
-            if not r["managed"]:
-                return "No importada"
-            delivery=deliveries.get(r["key"])
-            if not delivery:
-                return "Local / no verificada en dispositivo"
-            return "Entregada por SSH / no verificada en ejecución" if delivery[0]==r.get("config_hash") else "Pendiente de actualizar por SSH"
-        table.rows=[dict(key=r["key"],name=r["name"],address=r.get("address",r["server_allowed"]),state=status(r),
-                         handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
-                         config_state=config_state(r))
-                    for r in s.get("clients",[])]
+        warning.set_text(s.get("error","") or ("Configuración desincronizada: operaciones de red bloqueadas." if s.get("drift") else ""))
+        destinations=remote.targets()
+        rows=[]
+        for r in s.get("clients",[]):
+            key=r["key"]
+            is_remote=key in destinations and r["managed"]
+            state=remote.row_status(r,is_remote,remote.cached(key) if is_remote else None,key in remote.BUSY)
+            rows.append(dict(key=key,name=r["name"],address=r.get("address",r["server_allowed"]),
+                             handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
+                             remote=is_remote,managed=r["managed"],**state))
+        table.rows=rows
         table.update()
     update()
     ui.timer(2,update)
