@@ -1,0 +1,18 @@
+[Unit]
+Description=MiVPN WireGuard Manager
+After=network.target wg-quick@wg0.service
+
+[Service]
+Type=simple
+User=mivpn
+Group=mivpn
+WorkingDirectory=/var/lib/mivpn/web
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/mivpn/venv/bin/python /opt/mivpn/app.py
+Restart=on-failure
+RestartSec=3
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

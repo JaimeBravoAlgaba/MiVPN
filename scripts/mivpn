@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""CLI using the same restricted JSON interface as the dashboard."""
+import argparse
+import json
+import subprocess
+import sys
+import os
+
+p=argparse.ArgumentParser()
+p.add_argument("action",choices=["list","create","edit","rename","enable","disable","remove","export"])
+p.add_argument("key",nargs="?")
+for opt in ("name","address","endpoint","routes","dns"):
+    p.add_argument("--"+opt)
+for opt in ("keepalive","server-keepalive","mtu"):
+    p.add_argument("--"+opt,type=int)
+args={k:v for k,v in vars(p.parse_args()).items() if v is not None}
+cmd=["/usr/local/sbin/mivpn-admin"]
+if os.geteuid()!=0:
+    cmd.insert(0,"sudo")
+# sudo prompts on the terminal, while JSON travels on stdin.
+r=subprocess.run(cmd,input=json.dumps(args),text=True)
+sys.exit(r.returncode)

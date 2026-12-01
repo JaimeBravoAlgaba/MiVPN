@@ -1,3 +1,131 @@
 # MiVPN
 
-Gestor independiente para instalaciones WireGuard existentes. No contiene claves ni configuraciones privadas.
+Panel NiceGUI para un servidor WireGuard existente (Ubuntu/Debian, interfaz wg0).
+Versión inicial 0.1, pendiente de validación en el NUC real. El gestor no reinstala ni
+reinicia WireGuard. No subas claves, archivos .conf, registros ni backups a GitHub.
+
+## Instalar en el NUC
+
+```bash
+cd ~/Server
+git clone https://github.com/JaimeBravoAlgaba/MiVPN.git
+cd MiVPN
+sudo bash scripts/install.sh "$HOME/Server/clients"
+```
+
+La instalación crea un usuario de servicio no privilegiado, un helper root limitado,
+un entorno virtual en /opt/mivpn y un servicio systemd independiente. Solicita una
+contraseña de administrador. Importa copias de los clientes existentes (clientN/clientN.conf),
+sin alterar los originales ni registrar automáticamente los que no estén activos.
+Comprueba el estado antes de probar una modificación:
+
+```bash
+sudo systemctl status mivpn
+sudo journalctl -u mivpn -n 50 --no-pager
+sudo wg show
+python3 scripts/mivpn list
+```
+
+Desde tu ordenador, abre un túnel SSH (sustituye NUC6CAY por su IP si es necesario):
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 server@NUC6CAY
+```
+
+Abre http://127.0.0.1:8080 en el navegador. El transporte entre ordenador y NUC
+está cifrado por SSH. La web escucha exclusivamente en loopback. No abras el
+puerto 8080 en el router. Acceso directo LAN/VPN con HTTPS queda pendiente.
+
+## Funciones
+
+- Dashboard con estado, handshakes recientes y tráfico RX/TX desde el NUC.
+- Inventario de peers activos/persistentes e importación de clientes existentes.
+- Crear, renombrar, editar, deshabilitar, habilitar, revocar, descargar .conf y QR.
+- Editor de ambos extremos: IPv4 VPN (AllowedIPs del servidor /32), keepalive
+  del servidor, endpoint, rutas, DNS, MTU y keepalive del dispositivo.
+- Histórico SQLite (10 s durante 7 días, agregado horario), CSV y auditoría.
+- Backups privados previos a cambios y rollback ante errores detectados.
+- CLI común e instalador local de clientes Linux.
+
+## Administración
+
+```bash
+python3 scripts/mivpn list
+python3 scripts/mivpn create --name Portatil --endpoint vpn.example.com:51820
+python3 scripts/mivpn disable CLAVE_PUBLICA
+python3 scripts/mivpn enable CLAVE_PUBLICA
+python3 scripts/mivpn export CLAVE_PUBLICA
+```
+
+Export imprime JSON con configuración privada; no lo compartas ni lo copies a logs.
+Usa la descarga del panel para obtener un archivo .conf. La clave pública identifica
+al cliente. Los scripts antiguos quedan intactos, pero no se recomienda volver a
+ejecutarlos tras migrar: no usan el bloqueo ni la base de datos de MiVPN.
+
+Importación posterior (solo administradores del sistema):
+
+```bash
+sudo /usr/local/sbin/mivpn-admin --import "$HOME/Server/clients"
+```
+
+Si hay peers en wg0.conf distintos de los activos, MiVPN bloquea cambios de red.
+Inspecciona sudo wg show y la configuración persistente localmente. No fuerces
+un reinicio desde una sesión que dependa de la VPN. No se resuelve el desajuste
+automáticamente. Los peers sin configuración local se muestran en solo lectura.
+Configuraciones con múltiples direcciones, peers o parámetros avanzados no se
+editan automáticamente; se conservan.
+
+## Instalar en otro equipo
+
+Descarga el archivo .conf y copia scripts/install_client.sh al dispositivo.
+En Ubuntu/Debian, desde una consola local:
+
+```bash
+sudo bash install_client.sh client.conf
+sudo systemctl start wg-quick@mivpn
+sudo systemctl enable wg-quick@mivpn
+```
+
+El instalador no sobrescribe un túnel diferente ni activa el túnel por defecto.
+En Windows/macOS importa el archivo con la aplicación oficial; Android/iOS
+pueden escanear el QR. Las configuraciones exportadas contienen claves privadas.
+
+## Actualizar
+
+```bash
+cd ~/Server/MiVPN
+git pull
+sudo bash scripts/install.sh
+```
+
+Esto reinicia solamente MiVPN. Para detenerlo: sudo systemctl stop mivpn.
+WireGuard sigue funcionando independientemente.
+
+## Datos y límites
+
+- /var/lib/mivpn/private: registro y backups root-only, hasta 30 snapshots.
+- /var/lib/mivpn/web: SQLite y sesiones; permisos exclusivos del usuario mivpn.
+- /etc/mivpn/web.json: hash de contraseña y secreto de sesión.
+- /etc/wireguard/wg0.conf: fuente persistente de peers.
+- No se almacenan contenidos de comunicaciones. El tráfico histórico empieza
+  al instalar el gestor; reinicios de contadores pueden causar subestimaciones.
+- Edición de red limitada a peers IPv4 /32 en la subred del servidor; no gestiona
+  rutas site-to-site, NAT, firewall ni cambios de infraestructura.
+- Deshabilitar conserva las claves y reserva la IP; eliminar revoca el peer y
+  borra el registro activo, pero backups y originales importados pueden conservar
+  copias privadas. Los backups deben protegerse.
+- Los cambios de configuración del dispositivo no se aplican remotamente en 0.1.
+  SSH remoto, TLS directo, gestión avanzada y recuperación automática tras un
+  corte de energía durante una transacción quedan pendientes.
+- El bloqueo coordina MiVPN, no procesos externos. No edites wg0.conf ni ejecutes
+  wg set simultáneamente. Valida en un entorno de prueba antes del uso real.
+
+## Pruebas
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m compileall -q app.py backend.py mivpn_admin.py
+bash -n scripts/install.sh scripts/install_client.sh
+```
+
+CI ejecuta pruebas unitarias, no modifica interfaces de red reales.

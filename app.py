@@ -1,0 +1,403 @@
+"""MiVPN web UI. Localhost only; use an authenticated SSH tunnel."""
+import asyncio
+import base64
+import csv
+import hashlib
+import hmac
+import io
+import json
+import secrets
+import time
+from pathlib import Path
+
+from nicegui import app, ui, run
+import qrcode
+import backend as b
+
+CONFIG = json.loads(Path("/etc/mivpn/web.json").read_text())
+SESSION_EPOCH = secrets.token_hex(16)
+attempts = []
+task = None
+
+def authenticated():
+    return (app.storage.user.get("epoch") == SESSION_EPOCH
+            and app.storage.user.get("expires", 0) > time.time())
+
+def guard():
+    if not authenticated():
+        ui.navigate.to("/login")
+        return False
+    return True
+
+def password_ok(password):
+    if not isinstance(password, str) or len(password) > 1024:
+        return False
+    value = hashlib.scrypt(password.encode(), salt=bytes.fromhex(CONFIG["salt"]), n=16384, r=8, p=1)
+    return hmac.compare_digest(value.hex(), CONFIG["hash"])
+
+@app.on_startup
+def startup():
+    global task
+    b.init()
+    task = asyncio.create_task(b.monitor.loop())
+
+@app.on_shutdown
+async def shutdown():
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+@ui.page("/login")
+def login():
+    ui.dark_mode().enable()
+    if authenticated():
+        ui.navigate.to("/")
+        return
+    with ui.column().classes("w-full items-center q-mt-xl"):
+        with ui.card().classes("w-full max-w-sm p-8"):
+            ui.label("MiVPN").classes("text-3xl font-bold")
+            ui.label("Administración privada de WireGuard").classes("text-grey-5")
+            password = ui.input("Contraseña", password=True, password_toggle_button=True).classes("w-full")
+            async def submit():
+                now = time.time()
+                attempts[:] = [x for x in attempts if now - x < 60]
+                if len(attempts) >= 5:
+                    ui.notify("Demasiados intentos. Prueba en un minuto.", type="negative")
+                    return
+                attempts.append(now)
+                if await run.io_bound(password_ok, password.value):
+                    app.storage.user.clear()
+                    app.storage.user.update(epoch=SESSION_EPOCH, expires=now + 8*3600)
+                    ui.navigate.to("/")
+                else:
+                    password.value = ""
+                    ui.notify("Contraseña incorrecta", type="negative")
+            password.on("keydown.enter", submit)
+            ui.button("Acceder", on_click=submit).classes("w-full")
+
+def layout(title):
+    if not guard():
+        return False
+    ui.dark_mode().enable()
+    ui.colors(primary="#5684e8")
+    with ui.header().classes("items-center justify-between bg-slate-900"):
+        ui.label("MiVPN / " + title).classes("text-xl font-semibold")
+        def logout():
+            app.storage.user.clear()
+            ui.navigate.to("/login")
+        ui.button("Salir", icon="logout", on_click=logout).props("flat")
+    with ui.left_drawer().classes("bg-slate-900 p-3"):
+        ui.label("WIREGUARD MANAGER").classes("text-xs text-grey-5 tracking-widest q-pa-sm")
+        for text, path, icon in [("Dashboard","/","dashboard"),("Clientes","/clients","devices"),
+                                  ("Tráfico","/traffic","show_chart"),("Servidor","/server","dns"),
+                                  ("Diagnóstico","/diagnostics","health_and_safety")]:
+            ui.button(text, icon=icon, on_click=lambda p=path: ui.navigate.to(p)).props("flat align=left").classes("w-full")
+    ui.label(title).classes("text-2xl font-bold")
+    return True
+
+def size(v):
+    for unit in ("B","KB","MB","GB","TB"):
+        if v < 1000 or unit == "TB":
+            return f"{v:.1f} {unit}"
+        v /= 1000
+
+def speed(v):
+    return f"{v/1e6:.2f} Mbps"
+
+def status(r):
+    if not r["enabled"]:
+        return "Deshabilitado / sin registrar" if r["managed"] else "Solo persistente"
+    if not r["handshake"]:
+        return "Nunca conectado"
+    return "Actividad reciente" if 0 <= time.time()-r["handshake"] <= 180 else "Sin actividad reciente"
+
+def date(t):
+    return time.strftime("%d/%m %H:%M:%S", time.localtime(t)) if t else "—"
+
+def chart_options(x, rx, tx, label):
+    return {"tooltip":{"trigger":"axis"}, "legend":{"data":["Recibido","Enviado"],"textStyle":{"color":"#9ca3af"}},
+            "xAxis":{"type":"category","data":x}, "yAxis":{"type":"value","name":label},
+            "grid":{"left":65,"right":25,"bottom":45},
+            "series":[{"name":"Recibido","type":"line","data":rx,"showSymbol":False,"smooth":False},
+                      {"name":"Enviado","type":"line","data":tx,"showSymbol":False,"smooth":False}]}
+
+@ui.page("/")
+def dashboard():
+    if not layout("Dashboard"):
+        return
+    with ui.row().classes("w-full gap-3 flex-wrap"):
+        labels = []
+        for label in ("Servidor", "Clientes", "Actividad reciente", "Recepción NUC", "Envío NUC"):
+            with ui.card().classes("min-w-36 flex-1"):
+                ui.label(label).classes("text-grey-5")
+                labels.append(ui.label("—").classes("text-2xl font-bold"))
+    notice = ui.label().classes("text-amber-400")
+    with ui.card().classes("w-full"):
+        ui.label("Tráfico en directo · últimos 5 minutos").classes("font-semibold")
+        chart = ui.echart(chart_options([], [], [], "Mbps")).classes("w-full h-72")
+    columns = [{"name":k,"label":v,"field":k,"align":"left"} for k,v in
+               [("name","Cliente"),("ip","IP / rutas"),("status","Estado"),("rx","Recibido"),("tx","Enviado")]]
+    table = ui.table(columns=columns, rows=[], row_key="key").classes("w-full")
+    def update():
+        if not authenticated():
+            return
+        s = b.monitor.snapshot
+        rows = s.get("clients", [])
+        values = ["Operativo" if s.get("up") else "No disponible", str(len(rows)),
+                  str(sum(status(r)=="Actividad reciente" for r in rows)),
+                  speed(sum(v[0] for v in b.monitor.rates.values())),
+                  speed(sum(v[1] for v in b.monitor.rates.values()))]
+        for element, value in zip(labels, values):
+            element.set_text(value)
+        notice.set_text(s.get("error","") or ("Desajuste entre configuración activa y persistente" if s.get("drift") else ""))
+        points = list(b.monitor.series)
+        chart.options.update(chart_options([date(v[0]) for v in points],
+                              [round(v[1]/1e6,3) for v in points], [round(v[2]/1e6,3) for v in points], "Mbps"))
+        chart.update()
+        table.rows = [dict(key=r["key"], name=r["name"], ip=r.get("address",r["server_allowed"]),
+                           status=status(r), rx=size(r["rx"]), tx=size(r["tx"])) for r in rows]
+        table.update()
+    update()
+    ui.timer(2, update)
+
+async def mutate(action, **kwargs):
+    if not guard():
+        return False
+    try:
+        await run.io_bound(b.rpc, action, **kwargs)
+    except Exception as e:
+        b.event(action, kwargs.get("key",""), False)
+        ui.notify(str(e), type="negative")
+        return False
+    b.event(action, kwargs.get("key",""), True)
+    ui.notify("Operación completada", type="positive")
+    return True
+
+def editor(row=None):
+    if not guard():
+        return
+    row = row or {}
+    s = b.monitor.snapshot
+    editing = bool(row)
+    endpoint_default = ""
+    if not editing:
+        endpoints = {r.get("client_endpoint") for r in s.get("clients",[]) if r.get("client_endpoint")}
+        if len(endpoints) == 1:
+            endpoint_default = next(iter(endpoints))
+    with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl"):
+        ui.label("Editar cliente" if editing else "Nuevo cliente").classes("text-xl font-bold")
+        name = ui.input("Nombre", value=row.get("name","")).classes("w-full")
+        with ui.expansion("Servidor · peer y dirección VPN", value=True).classes("w-full"):
+            address = ui.input("IPv4 VPN (vacía = automática)", value=row.get("address","")).classes("w-full")
+            ui.label("AllowedIPs en servidor: IP VPN /32.").classes("text-grey-5")
+            sk = ui.number("Keepalive servidor (s)", value=row.get("server_keepalive",0), min=0, max=65535).classes("w-full")
+            if editing:
+                ui.label("Clave pública: " + row["key"]).classes("text-xs break-all")
+        with ui.expansion("Dispositivo cliente", value=True).classes("w-full"):
+            endpoint = ui.input("Endpoint público host:puerto", value=row.get("client_endpoint",endpoint_default)).classes("w-full")
+            routes = ui.input("AllowedIPs / rutas (separadas por comas)", value=row.get("routes","0.0.0.0/0")).classes("w-full")
+            with ui.row():
+                ui.button("Túnel completo IPv4", on_click=lambda: routes.set_value("0.0.0.0/0")).props("flat")
+                ui.button("Solo VPN", on_click=lambda: routes.set_value(s.get("address","10.0.0.1/24") and vpn_route(s.get("address","")))).props("flat")
+            dns = ui.input("DNS (direcciones IP)", value=row.get("dns","1.1.1.1")).classes("w-full")
+            keepalive = ui.number("Keepalive cliente (s)", value=row.get("keepalive",25), min=0,max=65535).classes("w-full")
+            mtu = ui.number("MTU (0 = automática)", value=row.get("mtu",0), min=0,max=9000).classes("w-full")
+        ui.label("Los cambios del dispositivo requieren volver a importar el archivo .conf.").classes("text-amber-400 text-sm")
+        async def submit():
+            save.disable()
+            try:
+                args = dict(name=name.value,address=address.value,endpoint=endpoint.value,
+                            routes=routes.value,dns=dns.value,keepalive=int(keepalive.value),
+                            mtu=int(mtu.value or 0),server_keepalive=int(sk.value))
+                if editing:
+                    args["key"] = row["key"]
+                if await mutate("edit" if editing else "create", **args):
+                    dialog.close()
+                    ui.navigate.to("/clients")
+            except (ValueError,TypeError):
+                ui.notify("Revisa los valores numéricos",type="negative")
+            finally:
+                save.enable()
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancelar", on_click=dialog.close).props("flat")
+            save = ui.button("Guardar" if editing else "Crear", on_click=submit)
+    dialog.open()
+
+def vpn_route(value):
+    import ipaddress
+    try:
+        return str(ipaddress.ip_interface(value.split(",")[0].strip()).network)
+    except ValueError:
+        return ""
+
+@ui.page("/clients")
+def clients():
+    if not layout("Clientes"):
+        return
+    with ui.row().classes("w-full items-center"):
+        ui.button("Nuevo cliente", icon="add", on_click=lambda: editor())
+        ui.button("Actualizar", icon="refresh", on_click=lambda: ui.navigate.to("/clients")).props("outline")
+    warning = ui.label().classes("text-amber-400")
+    cols = [{"name":k,"label":v,"field":k,"align":"left","sortable":True} for k,v in
+            [("name","Nombre"),("address","IP / rutas"),("state","Estado"),("handshake_text","Último handshake"),
+             ("received","Recibido"),("sent","Enviado"),("config_state","Configuración")]]
+    search = ui.input("Buscar cliente").classes("w-full")
+    table = ui.table(columns=cols, rows=[], row_key="key", selection="single", pagination=15).classes("w-full")
+    table.bind_filter_from(search,"value")
+    def selected():
+        if not table.selected:
+            ui.notify("Selecciona un cliente")
+            return
+        return next((r for r in b.monitor.snapshot.get("clients",[]) if r["key"]==table.selected[0]["key"]),None)
+    def edit():
+        r = selected()
+        if r and r.get("editable"):
+            editor(r)
+        elif r:
+            ui.notify("Cliente no gestionado o configuración avanzada; se conserva sin editar",type="warning")
+    async def export(qr=False):
+        if not guard():
+            return
+        r = selected()
+        if not r or not r["managed"]:
+            return
+        try:
+            result = await run.io_bound(b.rpc,"export",key=r["key"])
+            if not guard():
+                return
+            if not qr:
+                ui.download.content(result["config"], result["id"]+".conf")
+                return
+            buf = io.BytesIO()
+            qrcode.make(result["config"]).save(buf,format="PNG")
+            with ui.dialog() as d, ui.card():
+                ui.label("Contiene la clave privada. No compartir.").classes("text-amber-400")
+                ui.image("data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode()).classes("w-80 max-w-full")
+                ui.button("Cerrar",on_click=d.close)
+            d.open()
+        except Exception as e:
+            ui.notify(str(e),type="negative")
+    def confirm(action):
+        if not guard():
+            return
+        r = selected()
+        if not r or not r["managed"]:
+            return
+        with ui.dialog() as d, ui.card():
+            ui.label(action + ": " + r["name"]).classes("text-lg")
+            ui.label("La operación modifica el acceso VPN. Verifica que no dependes de este túnel.")
+            async def yes():
+                button.disable()
+                if await mutate(action,key=r["key"]):
+                    d.close()
+                    ui.navigate.to("/clients")
+                else:
+                    button.enable()
+            with ui.row():
+                ui.button("Cancelar",on_click=d.close).props("flat")
+                button=ui.button("Confirmar",on_click=yes).props("color=negative" if action=="remove" else "")
+        d.open()
+    def rename():
+        r=selected()
+        if not r or not r["managed"] or not guard():
+            return
+        with ui.dialog() as d,ui.card():
+            name=ui.input("Nombre",value=r["name"])
+            async def save():
+                if await mutate("rename",key=r["key"],name=name.value):
+                    d.close()
+                    ui.navigate.to("/clients")
+            ui.button("Guardar",on_click=save)
+        d.open()
+    async def download():
+        await export()
+    async def show_qr():
+        await export(True)
+    with ui.row().classes("w-full flex-wrap"):
+        ui.button("Editar",icon="edit",on_click=edit).props("outline")
+        ui.button("Renombrar",on_click=rename).props("outline")
+        ui.button("Descargar .conf",icon="download",on_click=download).props("outline")
+        ui.button("QR",icon="qr_code",on_click=show_qr).props("outline")
+        ui.button("Habilitar",on_click=lambda: confirm("enable")).props("outline")
+        ui.button("Deshabilitar",on_click=lambda: confirm("disable")).props("outline")
+        ui.button("Eliminar",on_click=lambda: confirm("remove")).props("outline color=negative")
+    def update():
+        if not authenticated():
+            return
+        s=b.monitor.snapshot
+        warning.set_text(s.get("error","") or ("Configuración desincronizada: operaciones de red bloqueadas." if s.get("drift") else "Los peers no importados se muestran en solo lectura."))
+        table.rows=[dict(key=r["key"],name=r["name"],address=r.get("address",r["server_allowed"]),state=status(r),
+                         handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
+                         config_state="Local / no verificada en dispositivo" if r["managed"] else "No importada")
+                    for r in s.get("clients",[])]
+        table.update()
+    update()
+    ui.timer(2,update)
+
+@ui.page("/traffic")
+def traffic():
+    if not layout("Tráfico"):
+        return
+    choices={r["key"]:r["name"] for r in b.monitor.snapshot.get("clients",[])}
+    choices={"all":"Todos",**choices}
+    with ui.row().classes("w-full"):
+        period=ui.select({1:"1 hora",24:"24 horas",168:"7 días",720:"30 días"},value=24,label="Periodo").classes("w-40")
+        peer=ui.select(choices,value="all",label="Cliente").classes("w-64")
+    total=ui.label()
+    chart=ui.echart(chart_options([],[],[],"MB / intervalo")).classes("w-full h-96")
+    def query():
+        return b.history(int(period.value),None if peer.value=="all" else peer.value)
+    def refresh():
+        if not authenticated():
+            return
+        rows=query()
+        total.set_text("Recibido: "+size(sum(r[1] for r in rows))+" · Enviado: "+size(sum(r[2] for r in rows)))
+        chart.options.update(chart_options([date(r[0]) for r in rows],[round(r[1]/1e6,3) for r in rows],
+                                          [round(r[2]/1e6,3) for r in rows],"MB / intervalo"))
+        chart.update()
+    def export():
+        if not guard():
+            return
+        out=io.StringIO()
+        w=csv.writer(out)
+        w.writerow(["unix_timestamp","rx_bytes","tx_bytes"])
+        w.writerows(query())
+        ui.download.content(out.getvalue(),"traffic.csv")
+    period.on_value_change(refresh)
+    peer.on_value_change(refresh)
+    ui.button("Exportar CSV",icon="download",on_click=export)
+    refresh()
+    ui.timer(10,refresh)
+
+@ui.page("/server")
+def server():
+    if not layout("Servidor"):
+        return
+    s=b.monitor.snapshot
+    with ui.card().classes("w-full"):
+        for label,k in (("Dirección VPN","address"),("Puerto UDP","port"),("Clave pública","public"),("SaveConfig","saveconfig")):
+            ui.label(label).classes("text-grey-5")
+            ui.label(str(s.get(k,"—"))).classes("break-all")
+        ui.label("Interfaz wg0 · configuración de infraestructura en solo lectura en esta versión.")
+        ui.label("Los endpoints públicos se configuran al editar cada cliente.")
+    ui.button("Actualizar",on_click=lambda: ui.navigate.to("/server"))
+
+@ui.page("/diagnostics")
+def diagnostics():
+    if not layout("Diagnóstico"):
+        return
+    s=b.monitor.snapshot
+    ui.label("WireGuard: "+("Operativo" if s.get("up") else "No disponible"))
+    ui.label("Persistencia: "+("Revisar desajuste" if s.get("drift") else "Peers coherentes"))
+    ui.label(s.get("error",""))
+    ui.label("Registro administrativo").classes("text-lg")
+    ui.table(columns=[{"name":k,"label":k,"field":k,"align":"left"} for k in ("Fecha","Acción","Peer","Resultado")],
+             rows=[{"Fecha":date(t),"Acción":a,"Peer":p[:12],"Resultado":"OK" if ok else "Error"} for t,a,p,ok in b.events()],
+             pagination=15).classes("w-full")
+    ui.button("Actualizar",on_click=lambda: ui.navigate.to("/diagnostics"))
+
+ui.run(host="127.0.0.1",port=8080,storage_secret=CONFIG["secret"],title="MiVPN",
+       show=False,reload=False,fastapi_docs=False)
