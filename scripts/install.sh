@@ -32,8 +32,17 @@ if [[ -n "$ENDPOINT" || ! -f /etc/mivpn/defaults.json ]]; then
 fi
 install -o root -g root -m 0755 "$ROOT/mivpn_admin.py" /usr/local/sbin/mivpn-admin
 install -o root -g root -m 0644 "$ROOT/app.py" "$ROOT/backend.py" /opt/mivpn/
-python3 -m venv /opt/mivpn/venv
-/opt/mivpn/venv/bin/pip install -r "$ROOT/requirements.txt"
+# Only application dependencies need to be readable by the service account.
+# Keep the restrictive umask for passwords, keys and private data.
+(
+    umask 027
+    python3 -m venv /opt/mivpn/venv
+    /opt/mivpn/venv/bin/python -m pip install -r "$ROOT/requirements.txt"
+)
+# Also repair environments created by previous installer versions.
+chgrp -R mivpn /opt/mivpn/venv
+chmod -R g+rX,g-w,o-w /opt/mivpn/venv
+sudo -u mivpn -- /opt/mivpn/venv/bin/python -c 'import nicegui, qrcode; print("Entorno Python accesible para MiVPN.")'
 if [[ ! -f /etc/mivpn/web.json ]]; then
     python3 -c 'import getpass,hashlib,json,secrets
 p=getpass.getpass("Contraseña MiVPN (mínimo 12 caracteres): ")
@@ -57,4 +66,23 @@ install -m 0644 "$ROOT/scripts/mivpn.service" /etc/systemd/system/mivpn.service
 systemctl daemon-reload
 systemctl enable mivpn.service
 systemctl restart mivpn.service
+# Type=simple can report successful startup before Python has executed.
+if ! python3 - <<'PY'
+import time
+import urllib.request
+for _ in range(30):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8081/login", timeout=1) as response:
+            if response.status == 200:
+                break
+    except OSError:
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit("MiVPN no responde en el puerto 8081.")
+PY
+then
+    journalctl -u mivpn.service -n 40 --no-pager
+    exit 1
+fi
 echo "MiVPN instalado. Acceso mediante túnel SSH a 127.0.0.1:8081."
