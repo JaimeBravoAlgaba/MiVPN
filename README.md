@@ -1,7 +1,7 @@
 # MiVPN
 
 Panel NiceGUI para WireGuard (Ubuntu/Debian, interfaz wg0).
-Instala desde cero o conserva una instalación existente. Versión 0.4, pendiente
+Instala desde cero o conserva una instalación existente. Versión 0.5, pendiente
 de validación en el NUC real. No subas claves, archivos .conf, registros ni backups a GitHub.
 
 ## Instalar en el NUC
@@ -79,8 +79,14 @@ Cada fila incluye un indicador de actividad, una acción Conectar/Desconectar
 si se ha verificado el estado por SSH, y un único botón de configuración.
 El menú de configuración conserva edición, exportación, QR, preparación SSH,
 diagnóstico, arranque automático, revocación y eliminación.
-Verde significa handshake reciente, no una sesión permanente. Si SSH no
-responde se muestra un estado no verificado; no se presupone que esté detenido.
+Verde significa tráfico recibido o handshake en los últimos 60 segundos,
+no una sesión permanente. La interfaz y WireGuard se consultan cada 2 s,
+el sondeo SSH se inicia aproximadamente cada 5 s con timeout TCP de 3 s
+(y límites por fase SSH), y su caché caduca a los 15 s. Si SSH confirma
+que el túnel está detenido, el estado cambia inmediatamente en el siguiente
+refresco. Sin actividad VPN ni SSH se muestra No disponible, no Desconectado.
+Con un túnel activo sin evidencia reciente se muestra Sin respuesta. En clientes
+manuales sin keepalive, el silencio puede ser normal; no se presupone desconexión.
 Los clientes manuales conservan la opción de configurar SSH y sus indicadores
 de handshake. No pueden ser conectados o desconectados remotamente sin SSH.
 

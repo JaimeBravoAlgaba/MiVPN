@@ -77,6 +77,7 @@ class Monitor:
     def __init__(self):
         self.snapshot = {"up": False, "clients": [], "error": "Recogiendo datos"}
         self.previous = {}
+        self.last_rx = {}
         self.last = None
         self.series = deque(maxlen=150)
         self.rates = {}
@@ -85,6 +86,7 @@ class Monitor:
     def ingest(self, snapshot, now, monotonic):
         if not snapshot.get("up"):
             self.previous = {}
+            self.last_rx = {}
             self.last = None
             self.rates = {}
             self.snapshot = snapshot
@@ -93,6 +95,13 @@ class Monitor:
         elapsed = monotonic - self.last if self.last is not None else 0
         increments = {k: tuple(delta(a,b) for a,b in zip(self.previous[k], v))
                       for k,v in current.items() if k in self.previous and elapsed > 0}
+        # Use monotonic time and only positive RX deltas as new evidence.
+        # An initial counter, a reset or outgoing traffic is not proof of life.
+        self.last_rx = {k: t for k, t in self.last_rx.items()
+                        if k in current and k in self.previous and current[k][0] >= self.previous[k][0]}
+        for k, (rx, _) in increments.items():
+            if rx > 0:
+                self.last_rx[k] = monotonic
         with closing(connect()) as db, db:
             for table, step in (("samples", 10), ("hourly", 3600)):
                 bucket = int(now) // step * step
@@ -106,6 +115,10 @@ class Monitor:
         self.last = monotonic
         self.snapshot = snapshot
 
+    def rx_age(self, key):
+        value = self.last_rx.get(key)
+        return None if value is None else max(0, time.monotonic() - value)
+
     async def loop(self):
         while True:
             try:
@@ -116,6 +129,7 @@ class Monitor:
                 self.error = "Error de monitorización: datos no disponibles"
                 self.snapshot = {"up": False, "clients": [], "error": self.error}
                 self.previous = {}
+                self.last_rx = {}
                 self.last = None
                 self.rates = {}
             await asyncio.sleep(2)

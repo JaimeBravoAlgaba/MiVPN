@@ -120,12 +120,11 @@ def size(v):
 def speed(v):
     return f"{v/1e6:.2f} Mbps"
 
-def status(r):
-    if not r["enabled"]:
-        return "Deshabilitado / sin registrar" if r["managed"] else "Solo persistente"
-    if not r["handshake"]:
-        return "Nunca conectado"
-    return "Actividad reciente" if 0 <= time.time()-r["handshake"] <= 180 else "Sin actividad reciente"
+def client_state(r, destinations):
+    key=r["key"]
+    managed=key in destinations and r["managed"]
+    return remote.row_status(r,managed,remote.cached(key) if managed else None,
+                             key in remote.BUSY,rx_age=b.monitor.rx_age(key))
 
 def date(t):
     return time.strftime("%d/%m %H:%M:%S", time.localtime(t)) if t else "—"
@@ -159,8 +158,10 @@ def dashboard():
             return
         s = b.monitor.snapshot
         rows = s.get("clients", [])
+        destinations=remote.targets()
+        states={r["key"]:client_state(r,destinations)["state"] for r in rows}
         values = ["Operativo" if s.get("up") else "No disponible", str(len(rows)),
-                  str(sum(status(r)=="Actividad reciente" for r in rows)),
+                  str(sum(value=="Conectado" for value in states.values())),
                   speed(sum(v[0] for v in b.monitor.rates.values())),
                   speed(sum(v[1] for v in b.monitor.rates.values()))]
         for element, value in zip(labels, values):
@@ -171,7 +172,7 @@ def dashboard():
                               [round(v[1]/1e6,3) for v in points], [round(v[2]/1e6,3) for v in points], "Mbps"))
         chart.update()
         table.rows = [dict(key=r["key"], name=r["name"], ip=r.get("address",r["server_allowed"]),
-                           status=status(r), rx=size(r["rx"]), tx=size(r["tx"])) for r in rows]
+                           status=states[r["key"]], rx=size(r["rx"]), tx=size(r["tx"])) for r in rows]
         table.update()
     update()
     ui.timer(2, update)
@@ -595,7 +596,7 @@ def clients():
         for r in s.get("clients",[]):
             key=r["key"]
             is_remote=key in destinations and r["managed"]
-            state=remote.row_status(r,is_remote,remote.cached(key) if is_remote else None,key in remote.BUSY)
+            state=client_state(r,destinations)
             rows.append(dict(key=key,name=r["name"],address=r.get("address",r["server_allowed"]),
                              handshake_text=date(r["handshake"]),received=size(r["rx"]),sent=size(r["tx"]),
                              remote=is_remote,managed=r["managed"],**state))

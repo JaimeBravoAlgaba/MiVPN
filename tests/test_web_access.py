@@ -15,7 +15,7 @@ class RowStatusTests(unittest.TestCase):
     def test_unknown_not_stopped(self):
         row={"enabled":True,"handshake":0}
         self.assertIsNone(row_status(row,True,None,now=1000)["action"])
-        self.assertEqual(row_status(row,True,None,now=1000)["state"],"SSH sin verificar")
+        self.assertEqual(row_status(row,True,None,now=1000)["state"],"No disponible")
     def test_active(self):
         row={"enabled":True,"handshake":990}
         result=row_status(row,True,{"active":True},now=1000)
@@ -26,3 +26,19 @@ class RowStatusTests(unittest.TestCase):
         self.assertEqual(row_status(row,True,{"active":False},now=1000)["action"],"start")
     def test_disabled(self):
         self.assertIsNone(row_status({"enabled":False},True,{"active":False},now=1000)["action"])
+
+    def test_rx_keeps_remote_green_without_ssh(self):
+        row={"enabled":True,"handshake":700}
+        result=row_status(row,True,None,now=1000,rx_age=25)
+        self.assertEqual(result["state"],"Conectado")
+        self.assertIsNone(result["action"])
+    def test_old_handshake_no_longer_green(self):
+        row={"enabled":True,"handshake":900}
+        self.assertEqual(row_status(row,True,None,now=1000,rx_age=61)["state"],"No disponible")
+        self.assertEqual(row_status(row,True,{"active":True},now=1000,rx_age=61)["state"],"Sin respuesta")
+    def test_manual_client_unknown_not_disconnected(self):
+        row={"enabled":True,"handshake":900}
+        self.assertEqual(row_status(row,False,None,now=1000)["state"],"Sin respuesta")
+    def test_stop_overrides_recent_rx(self):
+        row={"enabled":True,"handshake":990}
+        self.assertEqual(row_status(row,True,{"active":False},now=1000,rx_age=1)["state"],"Desconectado")

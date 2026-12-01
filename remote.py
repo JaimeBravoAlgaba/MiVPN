@@ -21,6 +21,11 @@ IDENTITY=HOME/"id_mivpn_remote"
 HELPER=Path(__file__).resolve().parent/"scripts/client-stage.py"
 COMMAND="sudo -n /usr/local/sbin/mivpn-client-stage"
 LOCK=threading.RLock()
+KEY_LOCK=threading.Lock()
+POLL_INTERVAL=5
+STATUS_TTL=15
+RX_TIMEOUT=60
+STATUS_TIMEOUT=3
 
 def validate(host,user,port):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}",host or ""):
@@ -33,14 +38,16 @@ def validate(host,user,port):
 def fingerprint(key):
     return "SHA256:"+base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
 
-def open_transport(host,port):
-    sock=socket.create_connection((host,int(port)),timeout=8)
+def open_transport(host,port,timeout=8):
+    sock=socket.create_connection((host,int(port)),timeout=timeout)
     t=paramiko.Transport(sock)
     try:
         # Match the usual ssh-keygen -lf ssh_host_ed25519_key.pub fingerprint.
         t.get_security_options().key_types=("ssh-ed25519",)
-        t.start_client(timeout=10)
-        t.auth_timeout=12
+        t.banner_timeout=min(10,timeout)
+        t.handshake_timeout=min(10,timeout)
+        t.start_client(timeout=min(10,timeout))
+        t.auth_timeout=min(12,timeout)
         return t,sock
     except Exception:
         t.close()
@@ -57,7 +64,7 @@ def probe(host,user,port):
         sock.close()
 
 def manager_key():
-    with LOCK:
+    with KEY_LOCK:
         HOME.mkdir(mode=0o700,parents=True,exist_ok=True)
         if not IDENTITY.exists():
             key=paramiko.RSAKey.generate(3072)
@@ -66,9 +73,9 @@ def manager_key():
         return paramiko.RSAKey.from_private_key_file(str(IDENTITY))
 
 @contextmanager
-def session(host,user,port,pin,password=None):
+def session(host,user,port,pin,password=None,timeout=None):
     validate(host,user,port)
-    t,sock=open_transport(host,port)
+    t,sock=open_transport(host,port) if timeout is None else open_transport(host,port,timeout=timeout)
     try:
         if not secrets.compare_digest(fingerprint(t.get_remote_server_key()),pin or ""):
             raise RuntimeError("La huella del equipo no coincide. No se envían credenciales.")
@@ -84,9 +91,9 @@ def session(host,user,port,pin,password=None):
         sock.close()
 
 def execute(t,command,data="",timeout=40):
-    ch=t.open_session(timeout=10)
+    ch=t.open_session(timeout=min(10,timeout))
     try:
-        ch.settimeout(10)
+        ch.settimeout(min(10,timeout))
         ch.exec_command(command)
         if data:
             ch.sendall(data.encode())
@@ -163,8 +170,9 @@ def target(key):
     return row
 
 def call(host,user,port,pin,action,key,**kwargs):
-    with session(host,user,port,pin) as (t,manager):
-        rc,out=execute(t,COMMAND,json.dumps(dict(action=action,key=key,manager=manager,**kwargs)),timeout=55)
+    fast=STATUS_TIMEOUT if action=="status" else None
+    with session(host,user,port,pin,timeout=fast) as (t,manager):
+        rc,out=execute(t,COMMAND,json.dumps(dict(action=action,key=key,manager=manager,**kwargs)),timeout=fast or 55)
     try:
         result=json.loads(out)
     except ValueError:
@@ -254,7 +262,7 @@ def targets():
 
 def cached(key):
     item=STATUS.get(key)
-    if not item or time.monotonic()-item[0]>35:
+    if not item or time.monotonic()-item[0]>STATUS_TTL:
         return None
     return item[1]
 
@@ -267,13 +275,17 @@ async def poll_status():
         if key in BUSY:
             return
         async with sem:
+            if key in BUSY:
+                return
+            started=time.monotonic()
             try:
                 result=await asyncio.to_thread(call,*dest,"status",key)
             except Exception:
                 result=None
-            if key not in BUSY:
+            if key not in BUSY and STATUS.get(key,(0,None))[0]<=started:
                 remember(key,result)
     while True:
+        started=time.monotonic()
         try:
             current=targets()
             peers={r["key"] for r in b.monitor.snapshot.get("clients",[]) if r.get("managed")}
@@ -283,24 +295,28 @@ async def poll_status():
             await asyncio.gather(*(check(key,dest) for key,dest in current.items() if key in peers))
         except Exception:
             pass
-        await asyncio.sleep(10)
+        await asyncio.sleep(max(0.5,POLL_INTERVAL-(time.monotonic()-started)))
 
-def row_status(row, managed_remote, result, busy=False, now=None):
-    """Distinguish local tunnel state from recent authenticated VPN activity."""
+def row_status(row, managed_remote, result, busy=False, now=None, rx_age=None):
+    """Fresh authenticated inbound traffic is independent of SSH reachability."""
     now=time.time() if now is None else now
-    recent=bool(row.get("handshake") and 0<=now-row["handshake"]<=180)
+    recent_rx=rx_age is not None and 0<=rx_age<=RX_TIMEOUT
+    # Fresh handshake is also proof of life, including after a monitor restart.
+    recent_handshake=bool(row.get("handshake") and 0<=now-row["handshake"]<=RX_TIMEOUT)
     if not row.get("enabled"):
-        label,color="Deshabilitado","grey-6"
+        label,color="Deshabilitado","red-7"
     elif result is not None and not result["active"]:
         label,color="Desconectado","grey-6"
-    elif recent:
-        label,color="Actividad reciente","green-7"
+    elif recent_rx or recent_handshake:
+        label,color="Conectado","green-7"
     elif result is not None and result["active"]:
-        label,color="Túnel activo · sin tráfico reciente","amber-8"
+        label,color="Sin respuesta","amber-8"
     elif managed_remote:
-        label,color="SSH sin verificar","grey-6"
+        label,color="No disponible","grey-6"
+    elif row.get("handshake"):
+        label,color="Sin respuesta","amber-8"
     else:
-        label,color=("Sin actividad reciente" if row.get("handshake") else "Nunca conectado"),"grey-6"
+        label,color="Nunca conectado","grey-6"
     action=None
     if managed_remote and result is not None:
         if result["active"]:
